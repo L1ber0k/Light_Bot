@@ -1,0 +1,102 @@
+"""Командний рядок: python -m agent <команда>."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import telegram
+from .config import ConfigError, load_config, load_messages, load_secrets
+from .runner import Agent
+from .sources import SourceError
+from .state import State, load_state, save_state
+
+COMMANDS = {
+    "preview": "показати повідомлення в консолі (нічого не надсилає)",
+    "check": "одна перевірка за правилами розкладу",
+    "watch": "перевіряти з інтервалом до кінця робочого вікна",
+    "send-now": "надіслати поточний графік негайно",
+    "ping": "надіслати тестове повідомлення",
+    "chat-id": "показати ID чатів, які бачить бот",
+}
+
+
+def run(command: str, dry_run: bool) -> int:
+    if command == "chat-id":
+        secrets = load_secrets(require_chat=False)
+        chats = telegram.list_chats(secrets.token)
+        if not chats:
+            print("Чатів не знайдено. Напишіть у групі /start@імʼя_бота і повторіть.")
+        for chat_id, title, topic in chats:
+            print(f"{chat_id}  {title}" + (f"  (тема {topic})" if topic else ""))
+        return 0
+
+    config = load_config()
+    texts = load_messages()
+    offline = dry_run or command == "preview"
+
+    if offline:
+        def send(text: str) -> None:
+            print(f"\n----- повідомлення -----\n{text}\n------------------------\n")
+
+        send_admin = send
+        state = State() if command == "preview" else load_state()
+        save = lambda _state: None
+    else:
+        secrets = load_secrets()
+
+        def send(text: str) -> None:
+            telegram.send_message(secrets.token, secrets.chat_id, text, secrets.topic_id)
+
+        def send_admin(text: str) -> None:
+            if secrets.admin_chat_id:
+                telegram.send_message(secrets.token, secrets.admin_chat_id, text)
+            else:
+                send(text)
+
+        state = load_state()
+        save = save_state
+
+    if command == "ping":
+        send(texts["ping"]["text"])
+        print("Готово")
+        return 0
+
+    agent = Agent(config, texts, state, send, send_admin, save)
+
+    if command in ("preview", "send-now"):
+        snapshot = agent.fetch(config, agent.now())
+        agent.send_full(snapshot, "on_demand")
+        agent.save(agent.state)
+        return 0
+    if command == "check":
+        result = agent.tick()
+        print(f"Результат: {result}")
+        return 1 if result == "no_data" else 0
+    return 0 if agent.watch() else 1
+
+
+def main() -> int:
+    # Консоль Windows і лог GitHub мають отримувати емодзі без помилок, одразу.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+
+    parser = argparse.ArgumentParser(
+        prog="python -m agent",
+        description="Графік відключень світла в Telegram",
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    parser.add_argument(
+        "command", choices=COMMANDS, help="\n".join(f"{k}: {v}" for k, v in COMMANDS.items())
+    )
+    parser.add_argument("--dry-run", action="store_true", help="друкувати замість надсилання")
+    args = parser.parse_args()
+    try:
+        return run(args.command, args.dry_run)
+    except (ConfigError, SourceError, telegram.TelegramError) as error:
+        print(f"Помилка: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,54 @@
+# Головні налаштування агента. Секрети тут НЕ зберігаються (див. .env.example).
+
+[location]
+# Підпис у повідомленні.
+place = "Вінниця"
+# Підчерги від "1.1" до "6.2". Можна кілька: ["5.2", "1.1"].
+queues = ["5.2"]
+
+[schedule]
+timezone = "Europe/Kyiv"
+# Дні роботи: 1 = понеділок … 7 = неділя.
+weekdays = [1, 2, 3, 4, 5]
+# Час ранкового повідомлення.
+morning_time = "08:00"
+# Після цього часу зміни не надсилаються (до наступного робочого ранку).
+end_time = "20:00"
+# Як часто перевіряти зміни, хвилин.
+check_interval_minutes = 5
+# Дати без повідомлень (свята тощо): ["2026-12-25", "2027-01-01"].
+skip_dates = []
+
+[changes]
+# Скільки перевірок поспіль зміна має триматися, щоб її надіслати.
+confirm_checks = 1
+# Те саме для сумнівних випадків: дані з резервного джерела
+# або всі відключення раптом зникли.
+confirm_checks_risky = 3
+# Стежити також за графіком на завтра.
+include_tomorrow = true
+
+[failures]
+# Повідомити, якщо графік не вдається отримати.
+notify = true
+# Через скільки хвилин безперервних помилок (не частіше разу на день).
+notify_after_minutes = 30
+
+[runner]
+# Режим watch: за скільки хвилин до ранку можна запуститися й чекати.
+early_start_minutes = 150
+# Режим watch: максимальна тривалість одного запуску (ліміт GitHub — 360 хв).
+max_runtime_minutes = 330
+
+# Джерела даних. Перше — основне, решта — резервні (за порядком).
+# type: "gpv_voe" або "wattlo".
+# max_age_minutes: старіші дані вважаються неактуальними.
+[[sources]]
+type = "gpv_voe"
+url = "https://raw.githubusercontent.com/vn-progr/gpv-voe-vinnytsia/main/data/Vinnytsiaoblenerho.json"
+max_age_minutes = 180
+
+[[sources]]
+type = "wattlo"
+url = "https://wattlo.poltorak.family/v1/regions/vinnytska-oblast.json"
+max_age_minutes = 90

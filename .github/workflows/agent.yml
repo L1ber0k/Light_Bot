@@ -1,0 +1,61 @@
+name: Графік відключень
+
+# Час у cron — UTC. Київ: UTC+2 взимку, UTC+3 влітку.
+# GitHub запускає cron із запізненням, тому перші запуски — завчасно:
+# агент сам чекає 08:00, а далі перевіряє графік кожні кілька хвилин.
+# Якщо змінюєте weekdays чи години в config.toml — змініть і cron.
+on:
+  schedule:
+    - cron: "17,47 4 * * 1-5"
+    - cron: "17 5-17 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Команда"
+        type: choice
+        default: preview
+        options: [preview, ping, chat-id, send-now, check, watch]
+
+permissions:
+  contents: read
+
+# Одночасно працює лише один агент; наступний запуск чекає й підхоплює естафету.
+# Скасовані «зайві» запуски в історії — це нормально.
+concurrency:
+  group: svitlo-${{ contains(fromJSON('["preview","ping","chat-id","send-now"]'), inputs.command) && 'manual' || 'agent' }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      COMMAND: ${{ inputs.command || 'watch' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Відновити пам'ять агента
+        uses: actions/cache/restore@v6
+        with:
+          path: state
+          key: agent-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: agent-state-
+
+      - name: Запустити агента
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+        run: python -m agent "$COMMAND"
+
+      - name: Зберегти пам'ять агента
+        if: always() && hashFiles('state/state.json') != '' && contains(fromJSON('["watch","check"]'), env.COMMAND)
+        uses: actions/cache/save@v6
+        with:
+          path: state
+          key: agent-state-${{ github.run_id }}-${{ github.run_attempt }}

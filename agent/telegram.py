@@ -1,0 +1,90 @@
+"""Мінімальний клієнт Telegram Bot API."""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+
+LIMIT = 4096
+
+
+class TelegramError(Exception):
+    pass
+
+
+def split_message(text: str, limit: int = LIMIT) -> list[str]:
+    """Ділить довгий текст по порожніх рядках, а за потреби — по рядках."""
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for block in text.split("\n\n"):
+        pieces = [block] if len(block) <= limit else block.split("\n")
+        for index, piece in enumerate(pieces):
+            joiner = "\n\n" if index == 0 else "\n"
+            candidate = f"{current}{joiner}{piece}" if current else piece
+            if len(candidate) <= limit:
+                current = candidate
+            else:
+                if current:
+                    chunks.append(current)
+                current = piece[:limit]
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def call(token: str, method: str, payload: dict, retry: bool = True) -> object:
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    # Повідомлення про помилки не повинні містити адресу: в ній є токен.
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            body = json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            body = json.load(error)
+        except ValueError:
+            raise TelegramError(f"{method}: HTTP {error.code}") from None
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise TelegramError(f"{method}: мережа ({type(error).__name__})") from None
+
+    if body.get("ok"):
+        return body["result"]
+    wait = (body.get("parameters") or {}).get("retry_after")
+    if retry and wait and wait <= 60:
+        time.sleep(wait)
+        return call(token, method, payload, retry=False)
+    raise TelegramError(f"{method}: {body.get('description', 'невідома помилка')}")
+
+
+def send_message(token: str, chat_id: str, text: str, topic_id: int | None = None) -> None:
+    for chunk in split_message(text):
+        payload = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+        }
+        if topic_id is not None:
+            payload["message_thread_id"] = topic_id
+        call(token, "sendMessage", payload)
+
+
+def list_chats(token: str) -> list[tuple[int, str, int | None]]:
+    """Чати, які бот бачив нещодавно: (id, назва, id теми)."""
+    seen = {}
+    for update in call(token, "getUpdates", {}):
+        event = update.get("message") or update.get("channel_post") or update.get("my_chat_member")
+        if not event:
+            continue
+        chat = event["chat"]
+        topic = event.get("message_thread_id") if event.get("is_topic_message") else None
+        title = chat.get("title") or chat.get("first_name", "")
+        seen[(chat["id"], topic)] = (chat["id"], title, topic)
+    return list(seen.values())

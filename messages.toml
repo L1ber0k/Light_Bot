@@ -1,0 +1,35 @@
+# Тексти повідомлень. Можна вільно змінювати.
+# Дозволені HTML-теги Telegram: <b>, <i>, <u>, <code>, <a href="...">.
+# Слова у {фігурних дужках} підставляються автоматично — не перейменовуйте їх.
+
+[titles]
+morning = "💡 <b>Графік відключень світла</b>"
+update = "⚡️ <b>Увага! Графік змінився</b>"
+tomorrow_new = "🗓 <b>З'явився графік на завтра</b>"
+on_demand = "💡 <b>Актуальний графік відключень</b>"
+
+[blocks]
+queue = "📍 {place} · черга <b>{queue}</b>"
+today = "📅 <b>Сьогодні</b>, {date}"
+tomorrow = "🗓 <b>Завтра</b>, {date}"
+off_line = "🔴 <b>{start} – {end}</b>  ({duration})"
+maybe_line = "🟡 {start} – {end}  ({duration}, можливе)"
+no_outages = "✅ Відключень за графіком немає"
+total = "⏱ Без світла: <b>{off}</b> · зі світлом: <b>{on}</b>"
+total_maybe = "❔ Під питанням: {maybe}"
+tomorrow_pending = "🗓 Графік на завтра ще не опубліковано"
+
+[changes]
+header = "<b>Що змінилося:</b>"
+added = "➕ Нове відключення: {intervals}"
+removed = "➖ Світло буде: {intervals}"
+maybe = "❔ Тепер під питанням: {intervals}"
+
+[footer]
+text = "ℹ️ Дані: {source} (неофіційно) · оновлено о {time}\n<a href=\"https://disconnection.voe.com.ua\">Перевірити на сайті обленерго</a>"
+
+[failure]
+text = "⚠️ Не вдається отримати графік відключень. Перевірте, будь ласка, <a href=\"https://disconnection.voe.com.ua\">сайт обленерго</a>. Спроби тривають."
+
+[ping]
+text = "✅ Агент графіка відключень підключений до цього чату."

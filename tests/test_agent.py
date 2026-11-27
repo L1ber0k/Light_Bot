@@ -1,0 +1,275 @@
+"""Тести без мережі: python -m unittest -v"""
+
+import dataclasses
+import unittest
+from datetime import date, datetime, timedelta, timezone
+
+from agent.config import load_config, load_messages
+from agent.formatter import build_message, diff_block
+from agent.runner import Agent
+from agent.sources import (
+    EMPTY_DAY,
+    Snapshot,
+    SourceError,
+    fetch_schedule,
+    parse_gpv_voe,
+    parse_wattlo,
+)
+from agent.state import State
+from agent.telegram import split_message
+
+# Тести не залежать від того, які черги та час вибрані в config.toml.
+BASE = load_config()
+CONFIG = dataclasses.replace(
+    BASE,
+    queues=("5.2",),
+    weekdays=frozenset({1, 2, 3, 4, 5}),
+    morning_time=datetime(2000, 1, 1, 8).time(),
+    end_time=datetime(2000, 1, 1, 20).time(),
+    check_interval_minutes=5,
+    skip_dates=frozenset(),
+    confirm_checks=1,
+    confirm_checks_risky=3,
+    include_tomorrow=True,
+    notify_failures=True,
+    notify_after_minutes=30,
+    early_start_minutes=150,
+    max_runtime_minutes=330,
+    sources=(
+        dataclasses.replace(BASE.sources[0], type="gpv_voe", url="https://a", max_age_minutes=180),
+        dataclasses.replace(BASE.sources[0], type="wattlo", url="https://b", max_age_minutes=90),
+    ),
+)
+TEXTS = load_messages()
+FRIDAY = date(2026, 11, 27)
+SATURDAY = date(2026, 11, 28)
+
+
+def day_code(*intervals):
+    """Інтервали вимкнень у півгодинних слотах: (12, 16) = 06:00–08:00."""
+    marks = ["0"] * 48
+    for start, end in intervals:
+        marks[start:end] = ["1"] * (end - start)
+    return "".join(marks)
+
+
+MORNING = day_code((12, 16), (24, 28))
+CHANGED = day_code((12, 16), (26, 30))
+
+
+def at(hour, minute=0, day=FRIDAY):
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=CONFIG.timezone)
+
+
+def changed_line(key, intervals):
+    return TEXTS["changes"][key].format(intervals=intervals)
+
+
+def snapshot(today=MORNING, tomorrow=None, fallback=False, day=FRIDAY):
+    days = {day: {"5.2": today}}
+    if tomorrow is not None:
+        days[day + timedelta(days=1)] = {"5.2": tomorrow}
+    return Snapshot(days, at(8), "test", "https://example.com", fallback)
+
+
+class Harness:
+    def __init__(self, start=None, config=CONFIG):
+        self.time = start or at(8)
+        self.data = snapshot()
+        self.sent, self.admin = [], []
+        self.agent = Agent(
+            config, TEXTS, State(), self.sent.append, self.admin.append, lambda _s: None,
+            fetch=self.fetch, now=lambda: self.time.astimezone(timezone.utc),
+            sleep=self.sleep, log=lambda _m: None,
+        )
+
+    def fetch(self, _config, _now):
+        if isinstance(self.data, Exception):
+            raise self.data
+        return self.data
+
+    def sleep(self, seconds):
+        self.time += timedelta(seconds=seconds)
+
+    def tick(self, minutes=5):
+        result = self.agent.tick()
+        self.time += timedelta(minutes=minutes)
+        return result
+
+
+class TickTests(unittest.TestCase):
+    def test_morning_once_then_silent(self):
+        h = Harness()
+        self.assertEqual([h.tick(), h.tick()], ["morning", "same"])
+        self.assertEqual(len(h.sent), 1)
+        self.assertIn(
+            TEXTS["blocks"]["off_line"].format(start="06:00", end="08:00", duration="2 год"), h.sent[0]
+        )
+
+    def test_silent_outside_window_and_on_weekend(self):
+        for moment in (at(7, 59), at(20), at(10, day=SATURDAY)):
+            h = Harness(moment)
+            self.assertEqual(h.tick(), "outside")
+            self.assertEqual(h.sent, [])
+
+    def test_skip_date(self):
+        h = Harness(config=dataclasses.replace(CONFIG, skip_dates=frozenset({FRIDAY})))
+        self.assertEqual(h.tick(), "outside")
+
+    def test_change_is_sent_once(self):
+        h = Harness()
+        h.tick()
+        h.data = snapshot(CHANGED)
+        self.assertEqual([h.tick(), h.tick()], ["update", "same"])
+        self.assertIn(changed_line("added", "14:00–15:00"), h.sent[1])
+        self.assertIn(changed_line("removed", "12:00–13:00"), h.sent[1])
+
+    def test_new_tomorrow(self):
+        h = Harness()
+        h.data = snapshot(tomorrow=EMPTY_DAY)
+        h.tick()
+        self.assertIn(TEXTS["blocks"]["tomorrow_pending"], h.sent[0])
+        h.data = snapshot(tomorrow=CHANGED)
+        self.assertEqual(h.tick(), "update")
+        self.assertIn(TEXTS["titles"]["tomorrow_new"], h.sent[1])
+        self.assertNotIn(TEXTS["blocks"]["today"].format(date="п'ятниця, 27 листопада"), h.sent[1])
+
+    def test_missing_tomorrow_is_not_a_change(self):
+        h = Harness()
+        h.data = snapshot(tomorrow=CHANGED)
+        h.tick()
+        h.data = snapshot()
+        self.assertEqual(h.tick(), "same")
+
+    def test_cancellation_needs_confirmation(self):
+        h = Harness()
+        h.tick()
+        h.data = snapshot(EMPTY_DAY)
+        self.assertEqual([h.tick(), h.tick(), h.tick()], ["pending", "pending", "update"])
+
+    def test_fallback_glitch_is_ignored(self):
+        h = Harness()
+        h.tick()
+        h.data = snapshot(CHANGED, fallback=True)
+        self.assertEqual(h.tick(), "pending")
+        h.data = snapshot()
+        self.assertEqual(h.tick(), "same")
+        self.assertEqual(len(h.sent), 1)
+
+    def test_failed_send_is_retried(self):
+        h = Harness()
+        h.tick()
+        h.data = snapshot(CHANGED)
+        working = h.agent.send
+
+        def broken(_text):
+            raise RuntimeError("offline")
+
+        h.agent.send = broken
+        with self.assertRaises(RuntimeError):
+            h.tick()
+        h.agent.send = working
+        self.assertEqual(h.tick(), "update")
+
+    def test_failure_notice_once_a_day(self):
+        h = Harness()
+        h.data = SourceError("down")
+        for _ in range(12):
+            self.assertEqual(h.tick(), "no_data")
+        self.assertEqual(len(h.admin), 1)
+        self.assertEqual(h.sent, [])
+        h.data = snapshot()
+        self.assertEqual(h.tick(), "morning")
+
+
+class WatchTests(unittest.TestCase):
+    def test_waits_for_morning_and_stops_at_runtime_limit(self):
+        h = Harness(at(6, 17))
+        self.assertTrue(h.agent.watch())
+        self.assertEqual(len(h.sent), 1)
+        self.assertLessEqual(h.time, at(6, 17) + timedelta(minutes=330))
+        self.assertGreaterEqual(h.time, at(11, 40))
+
+    def test_stops_at_end_of_window(self):
+        h = Harness(at(19, 48))
+        h.agent.watch()
+        self.assertEqual(h.time, at(19, 55))
+
+    def test_exits_immediately_when_too_early_or_weekend(self):
+        for moment in (at(4), at(9, day=SATURDAY)):
+            h = Harness(moment)
+            self.assertTrue(h.agent.watch())
+            self.assertEqual(h.time, moment)
+
+    def test_reports_total_failure(self):
+        h = Harness(at(19, 30))
+        h.data = SourceError("down")
+        self.assertFalse(h.agent.watch())
+
+
+def gpv_payload(hours):
+    base = {str(n): "yes" for n in range(1, 25)}
+    # 1795730400 — київська північ 27.11.2026
+    return {"lastUpdated": at(8).timestamp(), "fact": {"data": {"1795730400": {"GPV5.2": base | hours}}}}
+
+
+def wattlo_payload():
+    return {
+        "days": {"2026-11-27": {"5.2": MORNING}},
+        "updatedAt": "2026-11-26T22:00:36Z",
+        "checkedAt": "2026-11-27T05:55:00Z",
+        "source": "a",
+        "sources": [{"id": "a", "name": "origin", "url": "https://example.org/"}],
+    }
+
+
+class SourceTests(unittest.TestCase):
+    def test_gpv_half_hours_and_date(self):
+        parsed = parse_gpv_voe(gpv_payload({"1": "no", "2": "first", "3": "second", "4": "msecond"}))
+        self.assertEqual(parsed.days[FRIDAY]["5.2"][:8], "11100112")
+
+    def test_gpv_unknown_value_is_error(self):
+        with self.assertRaises(SourceError):
+            parse_gpv_voe(gpv_payload({"1": "???"}))
+
+    def test_wattlo(self):
+        parsed = parse_wattlo(wattlo_payload())
+        self.assertEqual(parsed.days[FRIDAY]["5.2"], MORNING)
+        self.assertEqual(parsed.credit_name, "origin")
+
+    def test_falls_back_when_primary_is_broken_or_stale(self):
+        stale = gpv_payload({}) | {"lastUpdated": at(1).timestamp()}
+        for primary in ({"nonsense": 1}, [], stale):
+            responses = {CONFIG.sources[0].url: primary, CONFIG.sources[1].url: wattlo_payload()}
+            result = fetch_schedule(CONFIG, at(8), responses.__getitem__, lambda _m: None)
+            self.assertTrue(result.is_fallback)
+
+    def test_all_sources_down(self):
+        def fail(_url):
+            raise OSError("no network")
+
+        with self.assertRaises(SourceError):
+            fetch_schedule(CONFIG, at(8), fail, lambda _m: None)
+
+
+class FormatTests(unittest.TestCase):
+    def test_half_hours_midnight_and_maybe(self):
+        code = "22" + "0" * 43 + "111"
+        text = build_message("T", {FRIDAY: {"5.2": code}}, snapshot(), "A<B", at(8), TEXTS)
+        self.assertIn("22:30 – 24:00", text)
+        self.assertIn("1 год 30 хв", text)
+        self.assertIn(TEXTS["blocks"]["maybe_line"].format(start="00:00", end="01:00", duration="1 год"), text)
+        self.assertIn("A&lt;B", text)
+        self.assertIn("п'ятниця, 27 листопада", text)
+
+    def test_no_diff_for_equal_days(self):
+        self.assertEqual(diff_block(MORNING, MORNING, TEXTS), [])
+
+    def test_split_keeps_limit(self):
+        chunks = split_message("\n\n".join(["x" * 30] * 20), limit=100)
+        self.assertTrue(all(len(c) <= 100 for c in chunks))
+        self.assertEqual("".join(chunks).count("x"), 600)
+
+
+if __name__ == "__main__":
+    unittest.main()

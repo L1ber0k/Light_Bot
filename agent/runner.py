@@ -1,0 +1,234 @@
+"""Правила: коли перевіряти і що надсилати."""
+
+from __future__ import annotations
+
+import json
+import time as time_module
+from datetime import date, datetime, timedelta, timezone
+from typing import Callable
+
+from .config import Config
+from .formatter import Schedules, build_message
+from .sources import EMPTY_DAY, Snapshot, SourceError, fetch_schedule
+from .state import State
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Agent:
+    def __init__(
+        self,
+        config: Config,
+        texts: dict,
+        state: State,
+        send: Callable[[str], None],
+        send_admin: Callable[[str], None],
+        save: Callable[[State], None],
+        fetch: Callable[[Config, datetime], Snapshot] = fetch_schedule,
+        now: Callable[[], datetime] = utc_now,
+        sleep: Callable[[float], None] = time_module.sleep,
+        log: Callable[[str], None] = print,
+    ):
+        self.config = config
+        self.texts = texts
+        self.state = state
+        self.send = send
+        self.send_admin = send_admin
+        self.save = save
+        self.fetch = fetch
+        self.now = now
+        self.sleep = sleep
+        self.log = log
+
+    # --- час ---
+
+    def local_now(self) -> datetime:
+        return self.now().astimezone(self.config.timezone)
+
+    def is_work_day(self, day: date) -> bool:
+        return day.isoweekday() in self.config.weekdays and day not in self.config.skip_dates
+
+    def window(self, day: date) -> tuple[datetime, datetime]:
+        zone = self.config.timezone
+        return (
+            datetime.combine(day, self.config.morning_time, zone),
+            datetime.combine(day, self.config.end_time, zone),
+        )
+
+    # --- вибір даних ---
+
+    def visible(self, snapshot: Snapshot, today: date) -> Schedules:
+        """Що з отриманих даних варто показувати групі."""
+        result: Schedules = {}
+        days = [today]
+        if self.config.include_tomorrow:
+            days.append(today + timedelta(days=1))
+        for day in days:
+            queues = snapshot.days.get(day, {})
+            if not all(q in queues for q in self.config.queues):
+                continue
+            chosen = {q: queues[q] for q in self.config.queues}
+            # Порожнє «завтра» зазвичай означає «ще не опубліковано»,
+            # хіба що раніше там уже були відключення, а тепер їх скасували.
+            if day != today and not snapshot.published(day):
+                before = self.state.sent.get(day.isoformat(), {})
+                if not any(code != EMPTY_DAY for code in before.values()):
+                    continue
+            result[day] = chosen
+        return result
+
+    # --- дії ---
+
+    def message(self, title: str, schedules: Schedules, snapshot: Snapshot, **extra) -> str:
+        return build_message(
+            title, schedules, snapshot, self.config.place, self.local_now(), self.texts, **extra
+        )
+
+    def remember(self, schedules: Schedules, today: date) -> None:
+        for day, queues in schedules.items():
+            self.state.sent[day.isoformat()] = queues
+        self.state.sent = {k: v for k, v in self.state.sent.items() if k >= today.isoformat()}
+        self.state.pending_signature = ""
+        self.state.pending_count = 0
+
+    def send_full(self, snapshot: Snapshot, title_key: str) -> None:
+        """Повний графік (ранковий або на вимогу)."""
+        today = self.local_now().date()
+        schedules = self.visible(snapshot, today)
+        self.send(
+            self.message(
+                self.texts["titles"][title_key],
+                schedules,
+                snapshot,
+                show_tomorrow_pending=self.config.include_tomorrow,
+            )
+        )
+        self.remember(schedules, today)
+
+    def handle_failure(self, error: Exception) -> None:
+        now = self.local_now()
+        self.log(f"{now:%H:%M} Графік не отримано: {error}")
+        today = now.date().isoformat()
+        since = self.state.failing_since
+        # Учорашній збій не рахується: відлік починається з сьогоднішнього ранку.
+        if not since or datetime.fromisoformat(since).astimezone(self.config.timezone).date() != now.date():
+            self.state.failing_since = now.isoformat()
+        elif (
+            self.config.notify_failures
+            and self.state.failure_notified_date != today
+            and now - datetime.fromisoformat(since) >= timedelta(minutes=self.config.notify_after_minutes)
+        ):
+            self.send_admin(self.texts["failure"]["text"])
+            self.state.failure_notified_date = today
+        self.save(self.state)
+
+    def tick(self) -> str:
+        """Одна перевірка. Повертає: outside, no_data, morning, update, pending, same."""
+        now = self.local_now()
+        today = now.date()
+        start, end = self.window(today)
+        if not self.is_work_day(today) or not start <= now < end:
+            return "outside"
+
+        try:
+            snapshot = self.fetch(self.config, self.now())
+        except SourceError as error:
+            self.handle_failure(error)
+            return "no_data"
+        self.state.failing_since = ""
+
+        if self.state.morning_date != today.isoformat():
+            self.send_full(snapshot, "morning")
+            self.state.morning_date = today.isoformat()
+            self.save(self.state)
+            return "morning"
+
+        current = self.visible(snapshot, today)
+        changed = {
+            day: queues
+            for day, queues in current.items()
+            if self.state.sent.get(day.isoformat()) != queues
+        }
+        if not changed:
+            self.state.pending_signature = ""
+            self.state.pending_count = 0
+            self.save(self.state)
+            return "same"
+
+        previous = {
+            day: self.state.sent[day.isoformat()] for day in changed if day.isoformat() in self.state.sent
+        }
+        cleared = any(
+            all(code == EMPTY_DAY for code in changed[day].values())
+            and any(code != EMPTY_DAY for code in old.values())
+            for day, old in previous.items()
+        )
+        risky = snapshot.is_fallback or cleared
+        required = self.config.confirm_checks_risky if risky else self.config.confirm_checks
+
+        signature = json.dumps({d.isoformat(): q for d, q in changed.items()}, sort_keys=True)
+        if signature == self.state.pending_signature:
+            self.state.pending_count += 1
+        else:
+            self.state.pending_signature = signature
+            self.state.pending_count = 1
+        if self.state.pending_count < required:
+            self.log(f"{now:%H:%M} Зміна чекає підтвердження {self.state.pending_count}/{required}")
+            self.save(self.state)
+            return "pending"
+
+        only_new_tomorrow = not previous and all(day > today for day in changed)
+        title = self.texts["titles"]["tomorrow_new" if only_new_tomorrow else "update"]
+        # У черг без змін день не повторюємо.
+        shown = {
+            day: {q: c for q, c in queues.items() if previous.get(day, {}).get(q) != c}
+            for day, queues in changed.items()
+        }
+        self.send(self.message(title, shown, snapshot, previous=previous))
+        self.remember(changed, today)
+        self.save(self.state)
+        return "update"
+
+    def watch(self) -> bool:
+        """Перевіряє з інтервалом до кінця робочого вікна або ліміту запуску.
+
+        Повертає False, якщо були спроби, але жодна не отримала графік.
+        """
+        started = self.now()
+        deadline = started + timedelta(minutes=self.config.max_runtime_minutes)
+        interval = self.config.check_interval_minutes * 60
+        attempts = successes = 0
+
+        while self.now() < deadline:
+            now = self.local_now()
+            start, end = self.window(now.date())
+            if not self.is_work_day(now.date()) or now >= end:
+                break
+            if now < start:
+                wait = (start - now).total_seconds()
+                if wait > self.config.early_start_minutes * 60 or start >= deadline:
+                    break
+                self.log(f"Чекаю до {start:%H:%M}")
+                self.sleep(wait)
+                continue
+
+            attempts += 1
+            try:
+                result = self.tick()
+                self.log(f"{now:%H:%M} Перевірка: {result}")
+                successes += result != "no_data"
+            except Exception as error:  # один збій не повинен зупиняти спостереження
+                self.log(f"{now:%H:%M} Помилка: {type(error).__name__}: {error}")
+
+            # Перевірки вирівняні по сітці від ранкового часу: 08:00, 08:05, …
+            # +1 с: пробудження на мить раніше не має давати подвійну перевірку.
+            elapsed = (self.local_now() - start).total_seconds() + 1
+            next_check = start + timedelta(seconds=(elapsed // interval + 1) * interval)
+            if next_check >= min(end, deadline):
+                break
+            self.sleep(max((next_check - self.local_now()).total_seconds(), 0))
+
+        self.log(f"Завершено: перевірок {attempts}, успішних {successes}")
+        return successes > 0 or attempts == 0
