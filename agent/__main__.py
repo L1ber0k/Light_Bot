@@ -36,8 +36,17 @@ def run(command: str, dry_run: bool) -> int:
     offline = dry_run or command == "preview"
 
     if offline:
-        def send(text: str) -> None:
+        def send(text: str) -> list[int]:
             print(f"\n----- повідомлення -----\n{text}\n------------------------\n")
+            return []
+
+        def edit(_ids: list[int], text: str) -> bool:
+            print("(редагування наявного повідомлення)")
+            send(text)
+            return True
+
+        def reply(_message_id: int, text: str) -> None:
+            send(text)
 
         send_admin = send
         state = State() if command == "preview" else load_state()
@@ -45,8 +54,14 @@ def run(command: str, dry_run: bool) -> int:
     else:
         secrets = load_secrets()
 
-        def send(text: str) -> None:
-            telegram.send_message(secrets.token, secrets.chat_id, text, secrets.topic_id)
+        def send(text: str) -> list[int]:
+            return telegram.send_message(secrets.token, secrets.chat_id, text, secrets.topic_id)
+
+        def edit(ids: list[int], text: str) -> bool:
+            return telegram.edit_message(secrets.token, secrets.chat_id, ids, text)
+
+        def reply(message_id: int, text: str) -> None:
+            telegram.send_message(secrets.token, secrets.chat_id, text, secrets.topic_id, message_id)
 
         def send_admin(text: str) -> None:
             if secrets.admin_chat_id:
@@ -62,7 +77,7 @@ def run(command: str, dry_run: bool) -> int:
         print("Готово")
         return 0
 
-    agent = Agent(config, texts, state, send, send_admin, save)
+    agent = Agent(config, texts, state, send, send_admin, save, edit, reply)
 
     if command in ("preview", "send-now"):
         snapshot = agent.fetch(config, agent.now())

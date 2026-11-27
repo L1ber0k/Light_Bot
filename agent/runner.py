@@ -23,9 +23,11 @@ class Agent:
         config: Config,
         texts: dict,
         state: State,
-        send: Callable[[str], None],
+        send: Callable[[str], list[int]],
         send_admin: Callable[[str], None],
         save: Callable[[State], None],
+        edit: Callable[[list[int], str], bool],
+        reply: Callable[[int, str], None],
         fetch: Callable[[Config, datetime], Snapshot] = fetch_schedule,
         now: Callable[[], datetime] = utc_now,
         sleep: Callable[[float], None] = time_module.sleep,
@@ -37,6 +39,8 @@ class Agent:
         self.send = send
         self.send_admin = send_admin
         self.save = save
+        self.edit = edit
+        self.reply = reply
         self.fetch = fetch
         self.now = now
         self.sleep = sleep
@@ -97,15 +101,44 @@ class Agent:
         """Повний графік (ранковий або на вимогу)."""
         today = self.local_now().date()
         schedules = self.visible(snapshot, today)
-        self.send(
+        self.post(
             self.message(
                 self.texts["titles"][title_key],
                 schedules,
                 snapshot,
                 show_tomorrow_pending=self.config.include_tomorrow,
-            )
+            ),
+            today,
         )
         self.remember(schedules, today)
+
+    def post(self, text: str, today: date) -> None:
+        """Надсилає повний графік і запам'ятовує, що саме редагувати далі."""
+        self.state.message_ids = self.send(text)
+        self.state.message_date = today.isoformat()
+
+    def update_in_place(
+        self, title: str, changed: Schedules, previous: Schedules, snapshot: Snapshot, today: date
+    ) -> bool:
+        """Режим "edit". Повертає True, якщо відредаговано, False — якщо надіслано нове."""
+        # У повідомленні лишаються й дні без змін (зокрема ті, яких зараз немає в джерелі).
+        schedules = {
+            date.fromisoformat(day): queues
+            for day, queues in self.state.sent.items()
+            if day >= today.isoformat()
+        } | changed
+        text = self.message(
+            title,
+            schedules,
+            snapshot,
+            previous=previous,
+            show_tomorrow_pending=self.config.include_tomorrow,
+        )
+        ids = self.state.message_ids
+        if ids and self.state.message_date == today.isoformat() and self.edit(ids, text):
+            return True
+        self.post(text, today)
+        return False
 
     def handle_failure(self, error: Exception) -> None:
         now = self.local_now()
@@ -181,14 +214,21 @@ class Agent:
 
         only_new_tomorrow = not previous and all(day > today for day in changed)
         title = self.texts["titles"]["tomorrow_new" if only_new_tomorrow else "update"]
-        # У черг без змін день не повторюємо.
-        shown = {
-            day: {q: c for q, c in queues.items() if previous.get(day, {}).get(q) != c}
-            for day, queues in changed.items()
-        }
-        self.send(self.message(title, shown, snapshot, previous=previous))
+        edited = False
+        if self.config.update_mode == "edit":
+            edited = self.update_in_place(title, changed, previous, snapshot, today)
+        else:
+            # У черг без змін день не повторюємо.
+            shown = {
+                day: {q: c for q, c in queues.items() if previous.get(day, {}).get(q) != c}
+                for day, queues in changed.items()
+            }
+            self.send(self.message(title, shown, snapshot, previous=previous))
         self.remember(changed, today)
         self.save(self.state)
+        # Після збереження: збій сповіщення не має повторювати оновлення.
+        if edited and self.config.edit_notice:
+            self.reply(self.state.message_ids[0], self.texts["notice"]["text"])
         return "update"
 
     def watch(self) -> bool:

@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 QUEUE_RE = re.compile(r"[1-6]\.[12]")
 SOURCE_TYPES = ("gpv_voe", "wattlo")
+UPDATE_MODES = ("edit", "new")
 
 
 class ConfigError(Exception):
@@ -36,6 +37,8 @@ class Config:
     end_time: time
     check_interval_minutes: int
     skip_dates: frozenset[date]
+    update_mode: str
+    edit_notice: bool
     confirm_checks: int
     confirm_checks_risky: int
     include_tomorrow: bool
@@ -89,6 +92,10 @@ def load_config(path: Path = ROOT / "config.toml") -> Config:
         if morning >= end:
             raise ConfigError("morning_time має бути раніше за end_time")
 
+        update_mode = changes["update_mode"]
+        if update_mode not in UPDATE_MODES:
+            raise ConfigError('update_mode: очікується "edit" або "new"')
+
         sources = tuple(
             SourceConfig(s["type"], s["url"], _positive(s["max_age_minutes"], "max_age_minutes"))
             for s in raw["sources"]
@@ -110,6 +117,8 @@ def load_config(path: Path = ROOT / "config.toml") -> Config:
             end_time=end,
             check_interval_minutes=_positive(schedule["check_interval_minutes"], "check_interval_minutes"),
             skip_dates=frozenset(date.fromisoformat(d) for d in schedule.get("skip_dates", [])),
+            update_mode=update_mode,
+            edit_notice=bool(changes["edit_notice"]),
             confirm_checks=_positive(changes["confirm_checks"], "confirm_checks"),
             confirm_checks_risky=_positive(changes["confirm_checks_risky"], "confirm_checks_risky"),
             include_tomorrow=bool(changes["include_tomorrow"]),

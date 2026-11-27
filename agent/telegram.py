@@ -63,17 +63,50 @@ def call(token: str, method: str, payload: dict, retry: bool = True) -> object:
     raise TelegramError(f"{method}: {body.get('description', 'невідома помилка')}")
 
 
-def send_message(token: str, chat_id: str, text: str, topic_id: int | None = None) -> None:
+def _text_payload(chat_id: str, text: str) -> dict:
+    return {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "link_preview_options": {"is_disabled": True},
+    }
+
+
+def send_message(
+    token: str, chat_id: str, text: str, topic_id: int | None = None, reply_to: int | None = None
+) -> list[int]:
+    """Повертає ID надісланих повідомлень (їх кілька, якщо текст довелося поділити)."""
+    ids = []
     for chunk in split_message(text):
-        payload = {
-            "chat_id": chat_id,
-            "text": chunk,
-            "parse_mode": "HTML",
-            "link_preview_options": {"is_disabled": True},
-        }
+        payload = _text_payload(chat_id, chunk)
         if topic_id is not None:
             payload["message_thread_id"] = topic_id
-        call(token, "sendMessage", payload)
+        if reply_to is not None:
+            payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        ids.append(call(token, "sendMessage", payload)["message_id"])
+    return ids
+
+
+def edit_message(token: str, chat_id: str, message_ids: list[int], text: str) -> bool:
+    """Замінює текст раніше надісланого. False — редагувати нічого, треба надіслати нове.
+
+    Тимчасові помилки (мережа тощо) піднімаються як TelegramError.
+    """
+    chunks = split_message(text)
+    if len(chunks) != len(message_ids):
+        return False
+    for message_id, chunk in zip(message_ids, chunks):
+        try:
+            call(token, "editMessageText", _text_payload(chat_id, chunk) | {"message_id": message_id})
+        except TelegramError as error:
+            reason = str(error).lower()
+            if "message is not modified" in reason:
+                continue
+            # Повідомлення видалили або Telegram більше не дає його змінити.
+            if "message to edit not found" in reason or "message can't be edited" in reason:
+                return False
+            raise
+    return True
 
 
 def list_chats(token: str) -> list[tuple[int, str, int | None]]:

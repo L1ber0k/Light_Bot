@@ -18,6 +18,9 @@ class State:
     morning_date: str = ""
     # {дата: {черга: код дня}} — те, що бачила група.
     sent: dict = field(default_factory=dict)
+    # Повідомлення з повним графіком, яке можна редагувати, та його дата.
+    message_ids: list = field(default_factory=list)
+    message_date: str = ""
     # Зміна, яка чекає на підтвердження.
     pending_signature: str = ""
     pending_count: int = 0

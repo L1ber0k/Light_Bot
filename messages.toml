@@ -28,6 +28,10 @@ maybe = "❔ Тепер під питанням: {intervals}"
 [footer]
 text = "ℹ️ Дані: {source} (неофіційно) · оновлено о {time}\n<a href=\"https://disconnection.voe.com.ua\">Перевірити на сайті обленерго</a>"
 
+[notice]
+# Коротка відповідь після редагування (якщо edit_notice = true в config.toml).
+text = "🔔 Графік оновлено — дивіться повідомлення вище"
+
 [failure]
 text = "⚠️ Не вдається отримати графік відключень. Перевірте, будь ласка, <a href=\"https://disconnection.voe.com.ua\">сайт обленерго</a>. Спроби тривають."
 

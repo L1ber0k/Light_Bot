@@ -3,7 +3,9 @@
 import dataclasses
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
+from agent import telegram
 from agent.config import load_config, load_messages
 from agent.formatter import build_message, diff_block
 from agent.runner import Agent
@@ -28,6 +30,8 @@ CONFIG = dataclasses.replace(
     end_time=datetime(2000, 1, 1, 20).time(),
     check_interval_minutes=5,
     skip_dates=frozenset(),
+    update_mode="new",
+    edit_notice=False,
     confirm_checks=1,
     confirm_checks_risky=3,
     include_tomorrow=True,
@@ -76,12 +80,23 @@ class Harness:
     def __init__(self, start=None, config=CONFIG):
         self.time = start or at(8)
         self.data = snapshot()
-        self.sent, self.admin = [], []
+        self.sent, self.admin, self.edits, self.replies = [], [], [], []
+        self.editable = True
         self.agent = Agent(
-            config, TEXTS, State(), self.sent.append, self.admin.append, lambda _s: None,
+            config, TEXTS, State(), self.send, self.admin.append, lambda _s: None,
+            self.edit, lambda *reply: self.replies.append(reply),
             fetch=self.fetch, now=lambda: self.time.astimezone(timezone.utc),
             sleep=self.sleep, log=lambda _m: None,
         )
+
+    def send(self, text):
+        self.sent.append(text)
+        return [100 + len(self.sent)]
+
+    def edit(self, ids, text):
+        if self.editable:
+            self.edits.append((ids, text))
+        return self.editable
 
     def fetch(self, _config, _now):
         if isinstance(self.data, Exception):
@@ -180,6 +195,99 @@ class TickTests(unittest.TestCase):
         self.assertEqual(h.sent, [])
         h.data = snapshot()
         self.assertEqual(h.tick(), "morning")
+
+
+EDIT = dataclasses.replace(CONFIG, update_mode="edit")
+
+
+class EditModeTests(unittest.TestCase):
+    def test_change_edits_the_morning_message(self):
+        h = Harness(config=EDIT)
+        h.tick()
+        h.data = snapshot(CHANGED)
+        self.assertEqual([h.tick(), h.tick()], ["update", "same"])
+        self.assertEqual((len(h.sent), len(h.edits), h.replies), (1, 1, []))
+        ids, text = h.edits[0]
+        self.assertEqual(ids, [101])
+        self.assertIn(changed_line("added", "14:00–15:00"), text)
+
+    def test_edit_keeps_days_missing_from_source(self):
+        h = Harness(config=EDIT)
+        h.data = snapshot(tomorrow=CHANGED)
+        h.tick()
+        h.data = snapshot(CHANGED)
+        h.tick()
+        tomorrow = TEXTS["blocks"]["tomorrow"].format(date="субота, 28 листопада")
+        self.assertIn(tomorrow, h.edits[0][1])
+
+    def test_new_tomorrow_is_added_to_the_same_message(self):
+        h = Harness(config=EDIT)
+        h.tick()
+        h.data = snapshot(tomorrow=CHANGED)
+        h.tick()
+        text = h.edits[0][1]
+        self.assertIn(TEXTS["blocks"]["today"].format(date="п'ятниця, 27 листопада"), text)
+        self.assertIn(TEXTS["blocks"]["tomorrow"].format(date="субота, 28 листопада"), text)
+        self.assertNotIn(TEXTS["blocks"]["tomorrow_pending"], text)
+
+    def test_deleted_message_is_replaced_and_then_edited(self):
+        h = Harness(config=EDIT)
+        h.tick()
+        h.editable = False
+        h.data = snapshot(CHANGED)
+        h.tick()
+        self.assertEqual(len(h.sent), 2)
+        h.editable = True
+        h.data = snapshot()
+        h.tick()
+        self.assertEqual(h.edits[0][0], [102])
+
+    def test_state_without_message_id_sends_once_then_edits(self):
+        h = Harness(config=EDIT)
+        h.tick()
+        h.agent.state.message_ids = []
+        h.data = snapshot(CHANGED)
+        h.tick()
+        h.data = snapshot()
+        h.tick()
+        self.assertEqual((len(h.sent), len(h.edits)), (2, 1))
+
+    def test_each_morning_starts_a_new_message(self):
+        h = Harness(config=EDIT)
+        h.tick()
+        monday = date(2026, 11, 30)
+        h.time = at(8, day=monday)
+        h.data = snapshot(day=monday)
+        self.assertEqual(h.tick(), "morning")
+        self.assertEqual((len(h.sent), h.edits), (2, []))
+
+    def test_optional_notice_replies_to_edited_message(self):
+        h = Harness(config=dataclasses.replace(EDIT, edit_notice=True))
+        h.tick()
+        h.data = snapshot(CHANGED)
+        h.tick()
+        self.assertEqual(h.replies, [(101, TEXTS["notice"]["text"])])
+
+
+class TelegramEditTests(unittest.TestCase):
+    def run_edit(self, error=None, ids=(5,)):
+        calls = []
+
+        def fake(_token, method, payload):
+            calls.append((method, payload["message_id"]))
+            if error:
+                raise telegram.TelegramError(f"editMessageText: {error}")
+
+        with mock.patch.object(telegram, "call", fake):
+            return telegram.edit_message("t", "1", list(ids), "text"), calls
+
+    def test_results(self):
+        self.assertEqual(self.run_edit(), (True, [("editMessageText", 5)]))
+        self.assertTrue(self.run_edit("Bad Request: message is not modified")[0])
+        self.assertFalse(self.run_edit("Bad Request: message to edit not found")[0])
+        self.assertEqual(self.run_edit(ids=(5, 6)), (False, []))
+        with self.assertRaises(telegram.TelegramError):
+            self.run_edit("мережа (URLError)")
 
 
 class WatchTests(unittest.TestCase):
