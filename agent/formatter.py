@@ -138,7 +138,9 @@ def build_message(
         heading = format_date(today)
         sections.append(blocks["today"].format(date=heading[:1].upper() + heading[1:]))
     if weather is not None:
-        sections.append(weather_text(texts["weather"]["card"], weather))
+        card = weather_text(texts["weather"]["card"], weather)
+        advice = texts.get("advice", {}).get(weather.advice)
+        sections.append(f"{card}\n{advice}" if advice else card)
 
     for queue in queues:
         # Назву черги над графіком пишемо лише коли їх кілька; одна — внизу.

@@ -109,6 +109,23 @@ def edit_message(token: str, chat_id: str, message_ids: list[int], text: str) ->
     return True
 
 
+def pin_message(token: str, chat_id: str, message_id: int) -> None:
+    """Закріплює без сповіщення учасників. Боту потрібне право закріплювати."""
+    try:
+        call(
+            token,
+            "pinChatMessage",
+            {"chat_id": chat_id, "message_id": message_id, "disable_notification": True},
+        )
+    except TelegramError as error:
+        if "not_modified" not in str(error).lower():  # уже закріплене
+            raise
+
+
+def unpin_message(token: str, chat_id: str, message_id: int) -> None:
+    call(token, "unpinChatMessage", {"chat_id": chat_id, "message_id": message_id})
+
+
 def list_chats(token: str) -> list[tuple[int, str, int | None]]:
     """Чати, які бот бачив нещодавно: (id, назва, id теми)."""
     seen = {}

@@ -39,6 +39,7 @@ class Config:
     skip_dates: frozenset[date]
     update_mode: str
     edit_notice: bool
+    pin: bool
     confirm_checks: int
     confirm_checks_risky: int
     include_tomorrow: bool
@@ -122,6 +123,7 @@ def load_config(path: Path = ROOT / "config.toml") -> Config:
             skip_dates=frozenset(date.fromisoformat(d) for d in schedule.get("skip_dates", [])),
             update_mode=update_mode,
             edit_notice=bool(changes["edit_notice"]),
+            pin=bool(changes.get("pin", False)),
             confirm_checks=_positive(changes["confirm_checks"], "confirm_checks"),
             confirm_checks_risky=_positive(changes["confirm_checks_risky"], "confirm_checks_risky"),
             include_tomorrow=bool(changes["include_tomorrow"]),

@@ -58,7 +58,7 @@ jobs:
         run: python -m agent "$COMMAND"
 
       - name: Зберегти пам'ять агента
-        if: always() && hashFiles('state/state.json') != '' && contains(fromJSON('["watch","check"]'), env.COMMAND)
+        if: always() && hashFiles('state/state.json') != '' && contains(fromJSON('["watch","check","refresh"]'), env.COMMAND)
         uses: actions/cache/save@v6
         with:
           path: state

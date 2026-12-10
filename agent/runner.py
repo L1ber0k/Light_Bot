@@ -34,6 +34,8 @@ class Agent:
         sleep: Callable[[float], None] = time_module.sleep,
         log: Callable[[str], None] = print,
         weather: Callable[[date], Weather | None] = lambda _day: None,
+        pin: Callable[[int], None] = lambda _id: None,
+        unpin: Callable[[int], None] = lambda _id: None,
     ):
         self.config = config
         self.texts = texts
@@ -48,6 +50,8 @@ class Agent:
         self.sleep = sleep
         self.log = log
         self.weather = weather
+        self.pin = pin
+        self.unpin = unpin
         # watch() вичерпав ліміт запуску, а робочий день ще триває.
         self.handoff = False
 
@@ -124,7 +128,10 @@ class Agent:
             self.fetch(self.config, self.now()),
             show_tomorrow_pending=self.config.include_tomorrow,
         )
-        return self.edit(self.state.message_ids, text)
+        edited = self.edit(self.state.message_ids, text)
+        if edited:
+            self.pin_today()
+        return edited
 
     def remember(self, schedules: Schedules, today: date) -> None:
         for day, queues in schedules.items():
@@ -132,6 +139,30 @@ class Agent:
         self.state.sent = {k: v for k, v in self.state.sent.items() if k >= today.isoformat()}
         self.state.pending_signature = ""
         self.state.pending_count = 0
+
+    def pin_today(self) -> None:
+        """Закріплює сьогоднішнє повідомлення замість попереднього.
+
+        Збій (наприклад, бракує прав) не заважає графіку; наступна перевірка спробує ще раз.
+        """
+        today = self.local_now().date().isoformat()
+        if not self.config.pin or not self.state.message_ids or self.state.message_date != today:
+            return
+        new, old = self.state.message_ids[0], self.state.pinned_id
+        if new == old:
+            return
+        try:
+            self.pin(new)
+        except Exception as error:
+            self.log(f"Не вдалося закріпити повідомлення: {error}")
+            return
+        self.state.pinned_id = new
+        self.save(self.state)
+        if old:
+            try:
+                self.unpin(old)
+            except Exception as error:  # старе могли вже видалити чи відкріпити
+                self.log(f"Не вдалося відкріпити попереднє повідомлення: {error}")
 
     def send_full(self, snapshot: Snapshot, title_key: str) -> None:
         """Повний графік (ранковий або на вимогу)."""
@@ -212,6 +243,7 @@ class Agent:
             self.send_full(snapshot, "morning")
             self.state.morning_date = today.isoformat()
             self.save(self.state)
+            self.pin_today()
             return "morning"
 
         current = self.visible(snapshot, today)
@@ -224,6 +256,7 @@ class Agent:
             self.state.pending_signature = ""
             self.state.pending_count = 0
             self.save(self.state)
+            self.pin_today()
             return "same"
 
         previous = {
@@ -262,6 +295,7 @@ class Agent:
             self.send(self.message(title, shown, snapshot, with_weather=False, previous=previous))
         self.remember(changed, today)
         self.save(self.state)
+        self.pin_today()
         # Після збереження: збій сповіщення не має повторювати оновлення.
         if edited and self.config.edit_notice:
             self.reply(self.state.message_ids[0], self.texts["notice"]["text"])

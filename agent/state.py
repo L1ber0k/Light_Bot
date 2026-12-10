@@ -21,6 +21,8 @@ class State:
     # Повідомлення з повним графіком, яке можна редагувати, та його дата.
     message_ids: list = field(default_factory=list)
     message_date: str = ""
+    # Повідомлення, яке агент закріпив у групі (0 — ще нічого).
+    pinned_id: int = 0
     # Зміна, яка чекає на підтвердження.
     pending_signature: str = ""
     pending_count: int = 0

@@ -44,6 +44,11 @@ CONDITIONS = {
     99: ("⛈", "сильна гроза з градом"),
 }
 
+STORM_CODES = {95, 96, 99}
+ICE_CODES = {48, 56, 57, 66, 67}
+SNOW_CODES = {71, 73, 75, 77, 85, 86}
+RAIN_CODES = {51, 53, 55, 61, 63, 65, 80, 81, 82}
+
 
 @dataclass(frozen=True)
 class Weather:
@@ -61,6 +66,22 @@ class Weather:
     @property
     def condition(self) -> tuple[str, str]:
         return CONDITIONS.get(self.code, ("🌡", "без опису"))
+
+    @property
+    def advice(self) -> str:
+        """Ключ однієї, найважливішої поради з [advice] у messages.toml; "" — нема чого радити."""
+        wet = self.code in RAIN_CODES or self.precipitation >= 60
+        thaw_and_freeze = self.minimum <= 0 < self.maximum and self.precipitation >= 30
+        rules = (
+            ("storm", self.code in STORM_CODES),
+            ("ice", self.code in ICE_CODES or thaw_and_freeze),
+            ("snow", self.code in SNOW_CODES),
+            ("frost", self.minimum <= -10),
+            ("heat", self.maximum >= 30),
+            ("rain", wet and self.maximum > 0),
+            ("wind", self.wind >= 10),
+        )
+        return next((key for key, applies in rules if applies), "")
 
 
 def parse_weather(payload: dict) -> Weather:

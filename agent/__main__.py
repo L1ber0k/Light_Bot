@@ -52,6 +52,10 @@ def run(command: str, dry_run: bool) -> int:
         def reply(_message_id: int, text: str) -> None:
             send(text)
 
+        def pin(_message_id: int) -> None:
+            pass
+
+        unpin = pin
         send_admin = send
         state = State() if command == "preview" else load_state()
         save = lambda _state: None
@@ -67,6 +71,9 @@ def run(command: str, dry_run: bool) -> int:
         def reply(message_id: int, text: str) -> None:
             telegram.send_message(secrets.token, secrets.chat_id, text, secrets.topic_id, message_id)
 
+        pin = partial(telegram.pin_message, secrets.token, secrets.chat_id)
+        unpin = partial(telegram.unpin_message, secrets.token, secrets.chat_id)
+
         def send_admin(text: str) -> None:
             if secrets.admin_chat_id:
                 telegram.send_message(secrets.token, secrets.admin_chat_id, text)
@@ -81,7 +88,7 @@ def run(command: str, dry_run: bool) -> int:
         print("Готово")
         return 0
 
-    extra = {}
+    extra = {"pin": pin, "unpin": unpin}
     if config.weather_enabled:
         extra["weather"] = partial(
             fetch_weather, config.latitude, config.longitude, config.timezone.key
@@ -90,6 +97,7 @@ def run(command: str, dry_run: bool) -> int:
 
     if command == "refresh":
         if agent.refresh():
+            agent.save(agent.state)
             print("Повідомлення оновлено")
             return 0
         print("Немає сьогоднішнього повідомлення, яке можна змінити", file=sys.stderr)
@@ -99,6 +107,7 @@ def run(command: str, dry_run: bool) -> int:
         snapshot = agent.fetch(config, agent.now())
         agent.send_full(snapshot, "on_demand")
         agent.save(agent.state)
+        agent.pin_today()
         return 0
     if command == "check":
         result = agent.tick()

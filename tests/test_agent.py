@@ -33,6 +33,7 @@ CONFIG = dataclasses.replace(
     skip_dates=frozenset(),
     update_mode="new",
     edit_notice=False,
+    pin=False,
     confirm_checks=1,
     confirm_checks_risky=3,
     include_tomorrow=True,
@@ -476,6 +477,27 @@ class FormatTests(unittest.TestCase):
         self.assertIn("+2°", full)
         self.assertIn("open-meteo", full)
 
+    def test_weather_advice(self):
+        calm = dataclasses.replace(
+            WEATHER, code=0, minimum=5, maximum=15, wind=2, precipitation=0
+        )
+        cases = {
+            "": {},
+            "rain": {"code": 63},
+            "snow": {"code": 73, "minimum": -6, "maximum": -2},
+            "ice": {"code": 66},
+            "frost": {"minimum": -15, "maximum": -8},
+            "heat": {"maximum": 33},
+            "wind": {"wind": 14},
+            "storm": {"code": 95},
+        }
+        for key, changes in cases.items():
+            with self.subTest(key):
+                self.assertEqual(dataclasses.replace(calm, **changes).advice, key)
+        rainy = dataclasses.replace(calm, code=63)
+        text = build_message("T", {FRIDAY: {"5.2": MORNING}}, snapshot(), "A", at(8), TEXTS, weather=rainy)
+        self.assertIn(TEXTS["advice"]["rain"], text)
+
     def test_no_diff_for_equal_days(self):
         self.assertEqual(diff_block(MORNING, MORNING, TEXTS), [])
 
@@ -483,6 +505,40 @@ class FormatTests(unittest.TestCase):
         chunks = split_message("\n\n".join(["x" * 30] * 20), limit=100)
         self.assertTrue(all(len(c) <= 100 for c in chunks))
         self.assertEqual("".join(chunks).count("x"), 600)
+
+
+class PinTest(unittest.TestCase):
+    def harness(self, fail=False):
+        h = Harness(config=dataclasses.replace(CONFIG, pin=True))
+        h.pinned, h.unpinned = [], []
+
+        def pin(message_id):
+            if fail:
+                raise telegram.TelegramError("pinChatMessage: not enough rights")
+            h.pinned.append(message_id)
+
+        h.agent.pin, h.agent.unpin = pin, h.unpinned.append
+        return h
+
+    def test_morning_message_is_pinned_once_and_replaces_previous(self):
+        h = self.harness()
+        h.agent.state.pinned_id = 7
+        h.agent.tick()
+        h.time += timedelta(minutes=5)
+        h.agent.tick()
+        self.assertEqual((h.pinned, h.unpinned), ([101], [7]))
+
+    def test_failed_pin_does_not_block_schedule(self):
+        h = self.harness(fail=True)
+        self.assertEqual(h.agent.tick(), "morning")
+        self.assertEqual(len(h.sent), 1)
+        self.assertEqual(h.agent.state.pinned_id, 0)
+
+    def test_pin_can_be_disabled(self):
+        h = self.harness()
+        h.agent.config = dataclasses.replace(CONFIG, pin=False)
+        h.agent.tick()
+        self.assertEqual(h.pinned, [])
 
 
 if __name__ == "__main__":
