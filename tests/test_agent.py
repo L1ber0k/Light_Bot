@@ -632,5 +632,31 @@ class PhotoTest(unittest.TestCase):
             self.assertFalse(telegram.edit_message("t", "1", [5], telegram.Photo("c", b"png")))
 
 
+class WeekendGreetingTest(unittest.TestCase):
+    def harness(self, hour, names=("Оля",)):
+        h = Harness(start=at(hour, day=SATURDAY))
+        h.agent.birthdays = lambda _day: list(names)
+        return h
+
+    def test_greets_once_without_schedule(self):
+        h = self.harness(9)
+        self.assertEqual(h.agent.tick(), "greeting")
+        self.assertEqual(h.agent.tick(), "outside")
+        self.assertEqual(h.sent, [TEXTS["birthday"]["text"].format(names="Оля")])
+
+    def test_watch_waits_for_morning(self):
+        h = self.harness(7)
+        self.assertTrue(h.agent.watch())
+        self.assertEqual(len(h.sent), 1)
+        self.assertEqual(h.time.hour, 8)
+        self.assertFalse(h.agent.handoff)
+
+    def test_quiet_weekend_without_birthdays(self):
+        h = self.harness(7, names=())
+        h.agent.watch()
+        self.assertEqual(h.sent, [])
+        self.assertEqual(h.time.hour, 7)
+
+
 if __name__ == "__main__":
     unittest.main()

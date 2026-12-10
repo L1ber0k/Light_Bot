@@ -9,7 +9,7 @@ from typing import Callable
 
 from .config import Config
 from .card import render_card
-from .formatter import Schedules, build_caption, build_message, weather_text
+from .formatter import Schedules, birthday_line, build_caption, build_message, weather_text
 from .sources import EMPTY_DAY, Snapshot, SourceError, fetch_schedule
 from .state import State
 from .telegram import Photo, ScheduleText, fits_caption
@@ -224,6 +224,24 @@ class Agent:
         self.state.warning_date = today.isoformat()
         self.save(self.state)
 
+    def greet(self) -> bool:
+        """У неробочий день вітає іменинників окремим повідомленням, без графіка.
+
+        У робочі дні привітання є в самому графіку. True — щойно привітали.
+        """
+        now = self.local_now()
+        today = now.date()
+        start, end = self.window(today)
+        if self.is_work_day(today) or not start <= now < end:
+            return False
+        names = self.birthdays(today)
+        if not names or self.state.birthday_date == today.isoformat():
+            return False
+        self.send(birthday_line(names, self.texts))
+        self.state.birthday_date = today.isoformat()
+        self.save(self.state)
+        return True
+
     def send_full(self, snapshot: Snapshot, title_key: str) -> None:
         """Повний графік (ранковий або на вимогу)."""
         today = self.local_now().date()
@@ -285,11 +303,13 @@ class Agent:
         self.save(self.state)
 
     def tick(self) -> str:
-        """Одна перевірка. Повертає: outside, no_data, morning, update, pending, same."""
+        """Одна перевірка. Повертає: outside, greeting, no_data, morning, update, pending, same."""
         now = self.local_now()
         today = now.date()
         start, end = self.window(today)
-        if not self.is_work_day(today) or not start <= now < end:
+        if not self.is_work_day(today):
+            return "greeting" if self.greet() else "outside"
+        if not start <= now < end:
             return "outside"
         self.warn_about_tomorrow()
 
@@ -377,7 +397,9 @@ class Agent:
         while self.now() < deadline:
             now = self.local_now()
             start, end = self.window(now.date())
-            if not self.is_work_day(now.date()) or now >= end:
+            work_day = self.is_work_day(now.date())
+            # У неробочий день чекати ранку варто лише заради іменинників.
+            if now >= end or not (work_day or self.birthdays(now.date())):
                 break
             if now < start:
                 wait = (start - now).total_seconds()
@@ -386,6 +408,9 @@ class Agent:
                 self.log(f"Чекаю до {start:%H:%M}")
                 self.sleep(wait)
                 continue
+            if not work_day:
+                self.greet()
+                break
 
             attempts += 1
             try:
