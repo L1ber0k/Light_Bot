@@ -11,6 +11,7 @@ from .config import Config
 from .formatter import Schedules, build_message
 from .sources import EMPTY_DAY, Snapshot, SourceError, fetch_schedule
 from .state import State
+from .weather import Weather
 
 
 def utc_now() -> datetime:
@@ -32,6 +33,7 @@ class Agent:
         now: Callable[[], datetime] = utc_now,
         sleep: Callable[[float], None] = time_module.sleep,
         log: Callable[[str], None] = print,
+        weather: Callable[[date], Weather | None] = lambda _day: None,
     ):
         self.config = config
         self.texts = texts
@@ -45,6 +47,7 @@ class Agent:
         self.now = now
         self.sleep = sleep
         self.log = log
+        self.weather = weather
         # watch() вичерпав ліміт запуску, а робочий день ще триває.
         self.handoff = False
 
@@ -87,10 +90,41 @@ class Agent:
 
     # --- дії ---
 
-    def message(self, title: str, schedules: Schedules, snapshot: Snapshot, **extra) -> str:
+    def message(
+        self, title: str, schedules: Schedules, snapshot: Snapshot, with_weather: bool = True, **extra
+    ) -> str:
+        now = self.local_now()
         return build_message(
-            title, schedules, snapshot, self.config.place, self.local_now(), self.texts, **extra
+            title,
+            schedules,
+            snapshot,
+            self.config.place,
+            now,
+            self.texts,
+            weather=self.weather(now.date()) if with_weather else None,
+            **extra,
         )
+
+    def refresh(self) -> bool:
+        """Переоформлює сьогоднішнє повідомлення, не змінюючи графік у ньому.
+
+        Нічого нового не надсилає. False — сьогоднішнього повідомлення немає або його не змінити.
+        """
+        today = self.local_now().date()
+        if not self.state.message_ids or self.state.message_date != today.isoformat():
+            return False
+        schedules = {
+            date.fromisoformat(day): queues
+            for day, queues in self.state.sent.items()
+            if day >= today.isoformat()
+        }
+        text = self.message(
+            self.texts["titles"]["morning"],
+            schedules,
+            self.fetch(self.config, self.now()),
+            show_tomorrow_pending=self.config.include_tomorrow,
+        )
+        return self.edit(self.state.message_ids, text)
 
     def remember(self, schedules: Schedules, today: date) -> None:
         for day, queues in schedules.items():
@@ -225,7 +259,7 @@ class Agent:
                 day: {q: c for q, c in queues.items() if previous.get(day, {}).get(q) != c}
                 for day, queues in changed.items()
             }
-            self.send(self.message(title, shown, snapshot, previous=previous))
+            self.send(self.message(title, shown, snapshot, with_weather=False, previous=previous))
         self.remember(changed, today)
         self.save(self.state)
         # Після збереження: збій сповіщення не має повторювати оновлення.

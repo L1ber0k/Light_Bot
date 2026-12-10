@@ -6,6 +6,7 @@ from datetime import date, datetime
 from html import escape
 
 from .sources import MAYBE, OFF, ON, Snapshot
+from .weather import Weather
 
 WEEKDAYS = ("понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота", "неділя")
 MONTHS = (
@@ -46,6 +47,12 @@ def runs(marks: list[str]) -> list[tuple[int, int, str]]:
     return result
 
 
+def timeline(code: str) -> str:
+    """Доба по годинах: █ світло є, ░ немає, ▒ частково або під питанням."""
+    hours = (code[i : i + 2] for i in range(0, len(code), 2))
+    return "".join("█" if h == ON + ON else "░" if h == OFF + OFF else "▒" for h in hours)
+
+
 def day_block(code: str, texts: dict) -> list[str]:
     blocks = texts["blocks"]
     lines = []
@@ -55,12 +62,40 @@ def day_block(code: str, texts: dict) -> list[str]:
         template = blocks["off_line"] if mark == OFF else blocks["maybe_line"]
         lines.append(template.format(start=clock(start), end=clock(end), duration=duration(end - start)))
     if not lines:
-        return [blocks["no_outages"]]
-    lines.append("")
-    lines.append(blocks["total"].format(off=duration(code.count(OFF)), on=duration(code.count(ON))))
+        return [blocks["card"].format(lines=blocks["no_outages"])]
+    result = [
+        blocks["card"].format(lines="\n".join(lines)),
+        blocks["timeline"].format(bar=timeline(code)),
+        blocks["total"].format(off=duration(code.count(OFF)), on=duration(code.count(ON))),
+    ]
     if MAYBE in code:
-        lines.append(blocks["total_maybe"].format(maybe=duration(code.count(MAYBE))))
-    return lines
+        result.append(blocks["total_maybe"].format(maybe=duration(code.count(MAYBE))))
+    return result
+
+
+def degrees(value: float) -> str:
+    rounded = round(value)
+    if rounded == 0:
+        return "0°"
+    return f"+{rounded}°" if rounded > 0 else f"−{-rounded}°"
+
+
+def weather_block(weather: Weather, texts: dict) -> str:
+    icon, description = weather.condition
+    card = texts["weather"]["card"].format(
+        icon=icon,
+        description=description,
+        minimum=degrees(weather.minimum),
+        maximum=degrees(weather.maximum),
+        morning=degrees(weather.morning),
+        day=degrees(weather.day),
+        evening=degrees(weather.evening),
+        wind=round(weather.wind),
+        precipitation=weather.precipitation,
+        sunrise=weather.sunrise,
+        sunset=weather.sunset,
+    )
+    return f"{texts['weather']['title']}\n{card}"
 
 
 def diff_block(old: str, new: str, texts: dict) -> list[str]:
@@ -87,6 +122,7 @@ def build_message(
     texts: dict,
     previous: Schedules | None = None,
     show_tomorrow_pending: bool = False,
+    weather: Weather | None = None,
 ) -> str:
     """`now` — локальний час; `previous` — що було надіслано раніше (для переліку змін)."""
     blocks = texts["blocks"]
@@ -114,6 +150,13 @@ def build_message(
     if show_tomorrow_pending and all(day <= today for day in schedules):
         sections.append(blocks["tomorrow_pending"])
 
+    footer = texts["footer"]
+    if weather is not None:
+        sections += [footer["separator"], weather_block(weather, texts)]
+
     source = f'<a href="{escape(snapshot.credit_url)}">{escape(snapshot.credit_name)}</a>'
-    sections.append(texts["footer"]["text"].format(source=source, time=f"{now:%H:%M}"))
+    links = [footer["source"].format(source=source), footer["official"]]
+    if weather is not None:
+        links.append(texts["weather"]["credit"])
+    sections += [footer["separator"], footer["text"].format(time=f"{now:%H:%M}", links="  ·  ".join(links))]
     return "\n\n".join(sections)

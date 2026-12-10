@@ -16,7 +16,7 @@ on:
         description: "Команда"
         type: choice
         default: preview
-        options: [preview, ping, chat-id, send-now, check, watch]
+        options: [preview, ping, chat-id, send-now, refresh, check, watch]
 
 permissions:
   contents: read

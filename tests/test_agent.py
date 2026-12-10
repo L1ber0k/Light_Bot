@@ -7,7 +7,8 @@ from unittest import mock
 
 from agent import telegram
 from agent.config import load_config, load_messages
-from agent.formatter import build_message, diff_block
+from agent.formatter import build_message, diff_block, timeline
+from agent.weather import fetch_weather, parse_weather
 from agent.runner import Agent
 from agent.sources import (
     EMPTY_DAY,
@@ -392,15 +393,86 @@ class SourceTests(unittest.TestCase):
             fetch_schedule(CONFIG, at(8), fail, lambda _m: None)
 
 
+def weather_payload():
+    return {
+        "daily": {
+            "weather_code": [71],
+            "temperature_2m_min": [-3.8],
+            "temperature_2m_max": [1.6],
+            "wind_speed_10m_max": [2.6],
+            "precipitation_probability_max": [30],
+            "sunrise": ["2026-11-27T07:30"],
+            "sunset": ["2026-11-27T16:10"],
+        },
+        "hourly": {"temperature_2m": [float(hour) for hour in range(24)]},
+    }
+
+
+WEATHER = parse_weather(weather_payload())
+
+
+class WeatherTests(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual((WEATHER.morning, WEATHER.day, WEATHER.evening), (8, 14, 20))
+        self.assertEqual((WEATHER.sunrise, WEATHER.sunset), ("07:30", "16:10"))
+
+    def test_failure_gives_none(self):
+        def offline(_url):
+            raise OSError("no network")
+
+        for fetch in (offline, lambda _url: {}):
+            self.assertIsNone(fetch_weather(49, 28, "Europe/Kyiv", FRIDAY, fetch, lambda _m: None))
+
+
+class RefreshTests(unittest.TestCase):
+    def test_edits_todays_message_without_sending_or_changing_state(self):
+        h = Harness(config=EDIT)
+        h.tick()
+        h.data = snapshot(CHANGED)
+        before = dict(h.agent.state.sent)
+        self.assertTrue(h.agent.refresh())
+        self.assertEqual((len(h.sent), len(h.edits), h.replies), (1, 1, []))
+        self.assertEqual(h.edits[0][0], [101])
+        self.assertIn(
+            TEXTS["blocks"]["off_line"].format(start="12:00", end="14:00", duration="2 год"),
+            h.edits[0][1],
+        )
+        self.assertEqual(h.agent.state.sent, before)
+
+    def test_nothing_to_refresh(self):
+        h = Harness(config=EDIT)
+        self.assertFalse(h.agent.refresh())
+        h.tick()
+        h.time = at(8, day=date(2026, 11, 30))
+        self.assertFalse(h.agent.refresh())
+        self.assertEqual(h.edits, [])
+
+
 class FormatTests(unittest.TestCase):
     def test_half_hours_midnight_and_maybe(self):
         code = "22" + "0" * 43 + "111"
         text = build_message("T", {FRIDAY: {"5.2": code}}, snapshot(), "A<B", at(8), TEXTS)
-        self.assertIn("22:30 – 24:00", text)
-        self.assertIn("1 год 30 хв", text)
+        self.assertIn(
+            TEXTS["blocks"]["off_line"].format(start="22:30", end="24:00", duration="1 год 30 хв"), text
+        )
         self.assertIn(TEXTS["blocks"]["maybe_line"].format(start="00:00", end="01:00", duration="1 год"), text)
         self.assertIn("A&lt;B", text)
         self.assertIn("п'ятниця, 27 листопада", text)
+
+    def test_timeline_has_one_mark_per_hour(self):
+        code = "00" + "11" + "10" + "22" + "0" * 40
+        self.assertEqual(timeline(code), "█░▒▒" + "█" * 20)
+
+    def test_weather_block_is_optional(self):
+        plain = build_message("T", {FRIDAY: {"5.2": MORNING}}, snapshot(), "A", at(8), TEXTS)
+        full = build_message(
+            "T", {FRIDAY: {"5.2": MORNING}}, snapshot(), "A", at(8), TEXTS, weather=WEATHER
+        )
+        self.assertNotIn(TEXTS["weather"]["title"], plain)
+        self.assertNotIn("open-meteo", plain)
+        self.assertIn(TEXTS["weather"]["title"], full)
+        self.assertIn("−4° … +2°", full)
+        self.assertIn("open-meteo", full)
 
     def test_no_diff_for_equal_days(self):
         self.assertEqual(diff_block(MORNING, MORNING, TEXTS), [])

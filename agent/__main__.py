@@ -5,18 +5,21 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from functools import partial
 
 from . import telegram
 from .config import ConfigError, load_config, load_messages, load_secrets
 from .runner import Agent
 from .sources import SourceError
 from .state import State, load_state, save_state
+from .weather import fetch_weather
 
 COMMANDS = {
     "preview": "показати повідомлення в консолі (нічого не надсилає)",
     "check": "одна перевірка за правилами розкладу",
     "watch": "перевіряти з інтервалом до кінця робочого вікна",
     "send-now": "надіслати поточний графік негайно",
+    "refresh": "переоформити сьогоднішнє повідомлення (редагує, нового не надсилає)",
     "ping": "надіслати тестове повідомлення",
     "chat-id": "показати ID чатів, які бачить бот",
 }
@@ -78,7 +81,19 @@ def run(command: str, dry_run: bool) -> int:
         print("Готово")
         return 0
 
-    agent = Agent(config, texts, state, send, send_admin, save, edit, reply)
+    extra = {}
+    if config.weather_enabled:
+        extra["weather"] = partial(
+            fetch_weather, config.latitude, config.longitude, config.timezone.key
+        )
+    agent = Agent(config, texts, state, send, send_admin, save, edit, reply, **extra)
+
+    if command == "refresh":
+        if agent.refresh():
+            print("Повідомлення оновлено")
+            return 0
+        print("Немає сьогоднішнього повідомлення, яке можна змінити", file=sys.stderr)
+        return 1
 
     if command in ("preview", "send-now"):
         snapshot = agent.fetch(config, agent.now())

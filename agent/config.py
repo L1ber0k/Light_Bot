@@ -47,6 +47,9 @@ class Config:
     early_start_minutes: int
     max_runtime_minutes: int
     sources: tuple[SourceConfig, ...]
+    weather_enabled: bool
+    latitude: float
+    longitude: float
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,9 @@ def load_config(path: Path = ROOT / "config.toml") -> Config:
             early_start_minutes=_positive(runner["early_start_minutes"], "early_start_minutes"),
             max_runtime_minutes=_positive(runner["max_runtime_minutes"], "max_runtime_minutes"),
             sources=sources,
+            weather_enabled=bool(raw["weather"]["enabled"]),
+            latitude=float(raw["weather"]["latitude"]),
+            longitude=float(raw["weather"]["longitude"]),
         )
     except KeyError as error:
         raise ConfigError(f"У {path.name} бракує поля {error}") from None

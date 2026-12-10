@@ -31,6 +31,7 @@ Python 3.11+. Лише стандартна бібліотека; `tzdata` по�
 | `agent/sources.py` | завантаження й розбір джерел у єдиний формат |
 | `agent/runner.py` | коли перевіряти й що надсилати |
 | `agent/formatter.py` | HTML-текст повідомлення |
+| `agent/weather.py` | прогноз Open-Meteo; його збій не блокує графік |
 | `agent/telegram.py` | Telegram Bot API |
 | `agent/state.py` | `state/state.json`: що вже надіслано |
 | `.github/workflows/agent.yml` | запуск за розкладом, збереження стану в кеші |
