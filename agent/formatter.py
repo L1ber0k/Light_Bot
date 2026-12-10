@@ -47,10 +47,16 @@ def runs(marks: list[str]) -> list[tuple[int, int, str]]:
     return result
 
 
-def timeline(code: str) -> str:
-    """Доба по годинах: █ світло є, ░ немає, ▒ частково або під питанням."""
-    hours = (code[i : i + 2] for i in range(0, len(code), 2))
-    return "".join("█" if h == ON + ON else "░" if h == OFF + OFF else "▒" for h in hours)
+def hours_words(slots: int) -> str:
+    """«1 година», «3 години», «6 годин»; з половиною — коротко: «1 год 30 хв»."""
+    hours, half = divmod(slots, 2)
+    if half:
+        return duration(slots)
+    if hours % 10 == 1 and hours % 100 != 11:
+        return f"{hours} година"
+    if 2 <= hours % 10 <= 4 and not 12 <= hours % 100 <= 14:
+        return f"{hours} години"
+    return f"{hours} годин"
 
 
 def day_block(code: str, texts: dict) -> list[str]:
@@ -62,15 +68,12 @@ def day_block(code: str, texts: dict) -> list[str]:
         template = blocks["off_line"] if mark == OFF else blocks["maybe_line"]
         lines.append(template.format(start=clock(start), end=clock(end), duration=duration(end - start)))
     if not lines:
-        return [blocks["card"].format(lines=blocks["no_outages"])]
-    result = [
-        blocks["card"].format(lines="\n".join(lines)),
-        blocks["timeline"].format(bar=timeline(code)),
-        blocks["total"].format(off=duration(code.count(OFF)), on=duration(code.count(ON))),
-    ]
-    if MAYBE in code:
-        result.append(blocks["total_maybe"].format(maybe=duration(code.count(MAYBE))))
-    return result
+        return [blocks["no_outages"]]
+    if OFF in code:
+        summary = blocks["total"].format(off=hours_words(code.count(OFF)))
+    else:
+        summary = blocks["only_maybe"]
+    return [summary, blocks["card"].format(lines="\n".join(lines))]
 
 
 def degrees(value: float) -> str:
@@ -80,11 +83,12 @@ def degrees(value: float) -> str:
     return f"+{rounded}°" if rounded > 0 else f"−{-rounded}°"
 
 
-def weather_block(weather: Weather, texts: dict) -> str:
+def weather_text(template: str, weather: Weather) -> str:
+    """Підставляє значення прогнозу в шаблон із messages.toml."""
     icon, description = weather.condition
-    card = texts["weather"]["card"].format(
+    return template.format(
         icon=icon,
-        description=description,
+        description=description[:1].upper() + description[1:],
         minimum=degrees(weather.minimum),
         maximum=degrees(weather.maximum),
         morning=degrees(weather.morning),
@@ -95,7 +99,6 @@ def weather_block(weather: Weather, texts: dict) -> str:
         sunrise=weather.sunrise,
         sunset=weather.sunset,
     )
-    return f"{texts['weather']['title']}\n{card}"
 
 
 def diff_block(old: str, new: str, texts: dict) -> list[str]:
@@ -129,34 +132,42 @@ def build_message(
     previous = previous or {}
     today = now.date()
     queues = list(dict.fromkeys(q for day in sorted(schedules) for q in schedules[day]))
-    sections = [title]
+    sections = [title] if title else []
+
+    if today in schedules:
+        heading = format_date(today)
+        sections.append(blocks["today"].format(date=heading[:1].upper() + heading[1:]))
+    if weather is not None:
+        sections.append(weather_text(texts["weather"]["card"], weather))
 
     for queue in queues:
-        lines = [blocks["queue"].format(place=escape(place), queue=escape(queue))]
+        # Назву черги над графіком пишемо лише коли їх кілька; одна — внизу.
+        if len(queues) > 1:
+            sections.append(blocks["queue"].format(queue=escape(queue)))
         for day in sorted(schedules):
             code = schedules[day].get(queue)
             if code is None:
                 continue
-            header = blocks["today"] if day == today else blocks["tomorrow"]
-            lines += ["", header.format(date=format_date(day))]
+            lines = [] if day == today else [blocks["tomorrow"].format(date=format_date(day))]
             lines += day_block(code, texts)
             old = previous.get(day, {}).get(queue)
             if old is not None:
                 diff = diff_block(old, code, texts)
                 if diff:
                     lines += ["", *diff]
-        sections.append("\n".join(lines))
+            sections.append("\n".join(lines))
 
     if show_tomorrow_pending and all(day <= today for day in schedules):
         sections.append(blocks["tomorrow_pending"])
 
-    footer = texts["footer"]
-    if weather is not None:
-        sections += [footer["separator"], weather_block(weather, texts)]
+    details = [weather_text(texts["weather"]["details"], weather)] if weather is not None else []
+    details.append(blocks["place"].format(place=escape(place), queues=escape(", ".join(queues))))
+    sections.append("\n".join(details))
 
+    footer = texts["footer"]
     source = f'<a href="{escape(snapshot.credit_url)}">{escape(snapshot.credit_name)}</a>'
-    links = [footer["source"].format(source=source), footer["official"]]
+    links = [source, footer["official"]]
     if weather is not None:
         links.append(texts["weather"]["credit"])
-    sections += [footer["separator"], footer["text"].format(time=f"{now:%H:%M}", links="  ·  ".join(links))]
+    sections.append(footer["text"].format(time=f"{now:%H:%M}", links=" · ".join(links)))
     return "\n\n".join(sections)

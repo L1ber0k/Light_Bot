@@ -7,7 +7,7 @@ from unittest import mock
 
 from agent import telegram
 from agent.config import load_config, load_messages
-from agent.formatter import build_message, diff_block, timeline
+from agent.formatter import build_message, diff_block, hours_words
 from agent.weather import fetch_weather, parse_weather
 from agent.runner import Agent
 from agent.sources import (
@@ -148,7 +148,7 @@ class TickTests(unittest.TestCase):
         h.data = snapshot(tomorrow=CHANGED)
         self.assertEqual(h.tick(), "update")
         self.assertIn(TEXTS["titles"]["tomorrow_new"], h.sent[1])
-        self.assertNotIn(TEXTS["blocks"]["today"].format(date="п'ятниця, 27 листопада"), h.sent[1])
+        self.assertNotIn(TEXTS["blocks"]["today"].format(date="П'ятниця, 27 листопада"), h.sent[1])
 
     def test_missing_tomorrow_is_not_a_change(self):
         h = Harness()
@@ -227,7 +227,7 @@ class EditModeTests(unittest.TestCase):
         h.data = snapshot(tomorrow=CHANGED)
         h.tick()
         text = h.edits[0][1]
-        self.assertIn(TEXTS["blocks"]["today"].format(date="п'ятниця, 27 листопада"), text)
+        self.assertIn(TEXTS["blocks"]["today"].format(date="П'ятниця, 27 листопада"), text)
         self.assertIn(TEXTS["blocks"]["tomorrow"].format(date="субота, 28 листопада"), text)
         self.assertNotIn(TEXTS["blocks"]["tomorrow_pending"], text)
 
@@ -457,21 +457,23 @@ class FormatTests(unittest.TestCase):
         )
         self.assertIn(TEXTS["blocks"]["maybe_line"].format(start="00:00", end="01:00", duration="1 год"), text)
         self.assertIn("A&lt;B", text)
-        self.assertIn("п'ятниця, 27 листопада", text)
+        self.assertIn("П'ятниця, 27 листопада", text)
 
-    def test_timeline_has_one_mark_per_hour(self):
-        code = "00" + "11" + "10" + "22" + "0" * 40
-        self.assertEqual(timeline(code), "█░▒▒" + "█" * 20)
+    def test_hours_in_words(self):
+        self.assertEqual(
+            [hours_words(n) for n in (2, 4, 10, 22, 42, 3)],
+            ["1 година", "2 години", "5 годин", "11 годин", "21 година", "1 год 30 хв"],
+        )
 
     def test_weather_block_is_optional(self):
         plain = build_message("T", {FRIDAY: {"5.2": MORNING}}, snapshot(), "A", at(8), TEXTS)
         full = build_message(
             "T", {FRIDAY: {"5.2": MORNING}}, snapshot(), "A", at(8), TEXTS, weather=WEATHER
         )
-        self.assertNotIn(TEXTS["weather"]["title"], plain)
+        self.assertNotIn("°", plain)
         self.assertNotIn("open-meteo", plain)
-        self.assertIn(TEXTS["weather"]["title"], full)
-        self.assertIn("−4° … +2°", full)
+        self.assertIn("−4°", full)
+        self.assertIn("+2°", full)
         self.assertIn("open-meteo", full)
 
     def test_no_diff_for_equal_days(self):

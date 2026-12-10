@@ -1,49 +1,49 @@
-# Тексти й оформлення повідомлень. Можна вільно змінювати.
+# Тексти й оформлення повідомлень (стиль «Apple»). Можна вільно змінювати.
 # Дозволені HTML-теги Telegram: <b>, <i>, <u>, <code>, <blockquote>, <a href="...">.
 # Всередину <blockquote> не вкладайте <code>.
 # Слова у {фігурних дужках} підставляються автоматично — не перейменовуйте їх.
 
 [titles]
-morning = "◼️ <b>С В І Т Л О</b>\n<i>графік на день</i>"
-update = "◼️ <b>С В І Т Л О</b>\n<i>графік оновлено</i>"
-tomorrow_new = "◼️ <b>С В І Т Л О</b>\n<i>з'явився графік на завтра</i>"
-on_demand = "◼️ <b>С В І Т Л О</b>\n<i>актуальний графік</i>"
+# Рядок над повідомленням. Порожній — повідомлення починається з дати.
+morning = ""
+on_demand = ""
+update = "🔔 <i>Графік оновлено</i>"
+tomorrow_new = "🗓 <i>З'явився графік на завтра</i>"
 
 [blocks]
-queue = "{place}  ·  черга <b>{queue}</b>"
-today = "<b>Сьогодні</b>  /  {date}"
-tomorrow = "<b>Завтра</b>  /  {date}"
+today = "<b>{date}</b>"
+tomorrow = "<b>Завтра</b>, {date}\n"
+# Заголовок черги, якщо в config.toml їх кілька.
+queue = "<b>Черга {queue}</b>"
+total = "⚡️ <b>Без світла {off}</b>"
+only_maybe = "⚡️ <b>Можливі відключення</b>"
+no_outages = "✨ <b>Світло весь день</b>"
 # Рамка навколо списку відключень.
 card = "<blockquote>{lines}</blockquote>"
-off_line = "●  <b>{start} – {end}</b>   {duration}"
-maybe_line = "○  {start} – {end}   {duration}, можливо"
-no_outages = "Світло весь день ✨"
-# Шкала доби: █ світло є, ░ немає, ▒ частково або під питанням.
-timeline = "<code>{bar}\n00    06    12    18  24</code>"
-total = "Зі світлом <b>{on}</b>  ·  без <b>{off}</b>"
-total_maybe = "Під питанням {maybe}"
+off_line = "{start} – {end}"
+maybe_line = "{start} – {end}  · можливо"
 tomorrow_pending = "<i>Графік на завтра ще не опубліковано</i>"
+place = "<i>{place} · черга {queues}</i>"
 
 [changes]
 header = "<b>Що змінилося</b>"
-added = "＋  без світла  {intervals}"
-removed = "－  світло буде  {intervals}"
-maybe = "○  під питанням  {intervals}"
+added = "＋ без світла {intervals}"
+removed = "－ світло буде {intervals}"
+maybe = "○ під питанням {intervals}"
 
 [weather]
-title = "<b>Погода</b>  /  сьогодні"
-card = "<blockquote>{icon}  <b>{minimum} … {maximum}</b>   {description}\n\nранок {morning}  ·  день {day}  ·  вечір {evening}\nвітер {wind} м/с  ·  опади {precipitation}%\nсхід {sunrise}  ·  захід {sunset}</blockquote>"
+# Погода зверху та рядок із деталями внизу.
+card = "{icon} <b>{maximum}</b>\n{description}, мін. {minimum}"
+details = "<i>Вітер {wind} м/с · опади {precipitation}%</i>"
 credit = "<a href=\"https://open-meteo.com/\">Open-Meteo</a>"
 
 [footer]
-separator = "─────────────"
-text = "<i>Оновлено о {time}</i>\n{links}"
-source = "Дані: {source}"
+text = "<i>Оновлено о {time}</i> · {links}"
 official = "<a href=\"https://disconnection.voe.com.ua\">обленерго</a>"
 
 [notice]
 # Коротка відповідь після редагування (якщо edit_notice = true в config.toml).
-text = "◼️ <b>Графік оновлено</b> — дивіться повідомлення вище"
+text = "🔔 <b>Графік оновлено</b> — дивіться повідомлення вище"
 
 [failure]
 text = "⚠️ Не вдається отримати графік відключень. Перевірте, будь ласка, <a href=\"https://disconnection.voe.com.ua\">сайт обленерго</a>. Спроби тривають."
