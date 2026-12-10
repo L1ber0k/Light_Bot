@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 QUEUE_RE = re.compile(r"[1-6]\.[12]")
 SOURCE_TYPES = ("gpv_voe", "wattlo")
 UPDATE_MODES = ("edit", "new")
+STYLES = ("photo", "text")
 
 
 class ConfigError(Exception):
@@ -40,6 +41,9 @@ class Config:
     update_mode: str
     edit_notice: bool
     pin: bool
+    style: str
+    # None — вечірнє попередження про негоду вимкнене.
+    warning_time: time | None
     confirm_checks: int
     confirm_checks_risky: int
     include_tomorrow: bool
@@ -100,6 +104,15 @@ def load_config(path: Path = ROOT / "config.toml") -> Config:
         if update_mode not in UPDATE_MODES:
             raise ConfigError('update_mode: очікується "edit" або "new"')
 
+        style = raw.get("message", {}).get("style", "text")
+        if style not in STYLES:
+            raise ConfigError('style: очікується "photo" або "text"')
+
+        warning = raw["weather"].get("warning_time", "")
+        warning_time = time.fromisoformat(warning) if warning else None
+        if warning_time and not morning <= warning_time < end:
+            raise ConfigError("warning_time має бути між morning_time та end_time")
+
         sources = tuple(
             SourceConfig(s["type"], s["url"], _positive(s["max_age_minutes"], "max_age_minutes"))
             for s in raw["sources"]
@@ -124,6 +137,8 @@ def load_config(path: Path = ROOT / "config.toml") -> Config:
             update_mode=update_mode,
             edit_notice=bool(changes["edit_notice"]),
             pin=bool(changes.get("pin", False)),
+            style=style,
+            warning_time=warning_time,
             confirm_checks=_positive(changes["confirm_checks"], "confirm_checks"),
             confirm_checks_risky=_positive(changes["confirm_checks_risky"], "confirm_checks_risky"),
             include_tomorrow=bool(changes["include_tomorrow"]),
@@ -157,6 +172,11 @@ def _read_env_file(path: Path) -> dict[str, str]:
         key, value = line.split("=", 1)
         values[key.strip()] = value.strip().strip("\"'")
     return values
+
+
+def read_setting(name: str, path: Path = ROOT / ".env") -> str:
+    """Значення зі змінних середовища або .env; "" — не задано."""
+    return (os.environ.get(name) or _read_env_file(path).get(name, "")).strip()
 
 
 def load_secrets(path: Path = ROOT / ".env", require_chat: bool = True) -> Secrets:

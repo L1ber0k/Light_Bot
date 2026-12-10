@@ -23,6 +23,8 @@ class State:
     message_date: str = ""
     # Повідомлення, яке агент закріпив у групі (0 — ще нічого).
     pinned_id: int = 0
+    # День, коли вже перевірили погоду на завтра для попередження.
+    warning_date: str = ""
     # Зміна, яка чекає на підтвердження.
     pending_signature: str = ""
     pending_count: int = 0

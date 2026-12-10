@@ -8,7 +8,8 @@ import sys
 from functools import partial
 
 from . import telegram
-from .config import ConfigError, load_config, load_messages, load_secrets
+from .birthdays import birthdays_on, parse_birthdays
+from .config import ROOT, ConfigError, load_config, load_messages, load_secrets, read_setting
 from .runner import Agent
 from .sources import SourceError
 from .state import State, load_state, save_state
@@ -40,8 +41,14 @@ def run(command: str, dry_run: bool) -> int:
     offline = dry_run or command == "preview"
 
     if offline:
-        def send(text: str) -> list[int]:
-            print(f"\n----- повідомлення -----\n{text}\n------------------------\n")
+        def send(content) -> list[int]:
+            if isinstance(content, telegram.Photo):
+                path = ROOT / "state" / "card.png"
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(content.image)
+                print(f"(картинка збережена: {path})")
+                content = content.caption
+            print(f"\n----- повідомлення -----\n{content}\n------------------------\n")
             return []
 
         def edit(_ids: list[int], text: str) -> bool:
@@ -62,11 +69,20 @@ def run(command: str, dry_run: bool) -> int:
     else:
         secrets = load_secrets()
 
-        def send(text: str) -> list[int]:
-            return telegram.send_message(secrets.token, secrets.chat_id, text, secrets.topic_id)
+        markup = telegram.keyboard(texts.get("buttons"))
 
-        def edit(ids: list[int], text: str) -> bool:
-            return telegram.edit_message(secrets.token, secrets.chat_id, ids, text)
+        def send(content) -> list[int]:
+            if isinstance(content, telegram.Photo):
+                return telegram.send_photo(
+                    secrets.token, secrets.chat_id, content, secrets.topic_id, markup
+                )
+            buttons = markup if isinstance(content, telegram.ScheduleText) else None
+            return telegram.send_message(
+                secrets.token, secrets.chat_id, content, secrets.topic_id, markup=buttons
+            )
+
+        def edit(ids: list[int], content) -> bool:
+            return telegram.edit_message(secrets.token, secrets.chat_id, ids, content, markup)
 
         def reply(message_id: int, text: str) -> None:
             telegram.send_message(secrets.token, secrets.chat_id, text, secrets.topic_id, message_id)
@@ -89,6 +105,10 @@ def run(command: str, dry_run: bool) -> int:
         return 0
 
     extra = {"pin": pin, "unpin": unpin}
+    # Лог GitHub відкритий для всіх, тому в перегляді там імен не показуємо.
+    if not (offline and os.environ.get("GITHUB_ACTIONS")):
+        people = parse_birthdays(read_setting("BIRTHDAYS"), log=print)
+        extra["birthdays"] = partial(birthdays_on, people)
     if config.weather_enabled:
         extra["weather"] = partial(
             fetch_weather, config.latitude, config.longitude, config.timezone.key

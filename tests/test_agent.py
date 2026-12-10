@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 from agent import telegram
+from agent.birthdays import birthdays_on, parse_birthdays
 from agent.config import load_config, load_messages
 from agent.formatter import build_message, diff_block, hours_words
 from agent.weather import fetch_weather, parse_weather
@@ -34,6 +35,8 @@ CONFIG = dataclasses.replace(
     update_mode="new",
     edit_notice=False,
     pin=False,
+    style="text",
+    warning_time=None,
     confirm_checks=1,
     confirm_checks_risky=3,
     include_tomorrow=True,
@@ -539,6 +542,94 @@ class PinTest(unittest.TestCase):
         h.agent.config = dataclasses.replace(CONFIG, pin=False)
         h.agent.tick()
         self.assertEqual(h.pinned, [])
+
+
+try:
+    import PIL  # noqa: F401
+except ImportError:
+    PIL = None
+
+
+class BirthdayTest(unittest.TestCase):
+    def test_parse_and_match(self):
+        errors = []
+        people = parse_birthdays("Оля 27.11; Іван Петренко - 27.11.1990\nхтось\nЛео 29.02", errors.append)
+        self.assertEqual(birthdays_on(people, FRIDAY), ["Оля", "Іван Петренко"])
+        self.assertEqual(birthdays_on(people, date(2027, 2, 28)), ["Лео"])
+        self.assertEqual(birthdays_on(people, date(2028, 2, 28)), [])
+        self.assertEqual(len(errors), 1)
+        self.assertNotIn("хтось", errors[0])
+
+    def test_name_is_in_message_and_escaped(self):
+        h = Harness()
+        h.agent.birthdays = lambda _day: ["<Оля>"]
+        h.agent.tick()
+        self.assertIn("&lt;Оля&gt;", h.sent[0])
+
+
+class WarningTest(unittest.TestCase):
+    def harness(self, weather):
+        h = Harness(config=dataclasses.replace(CONFIG, warning_time=datetime(2000, 1, 1, 19).time()))
+        h.agent.weather = lambda day: weather if day == SATURDAY else None
+        return h
+
+    def test_sent_once_in_the_evening(self):
+        h = self.harness(dataclasses.replace(WEATHER, code=95))
+        h.agent.tick()
+        self.assertEqual(len(h.sent), 1)
+        h.time = at(19)
+        h.agent.tick()
+        h.time = at(19, 5)
+        h.agent.tick()
+        warnings = [text for text in h.sent if text == TEXTS["warning"]["storm"]]
+        self.assertEqual(len(warnings), 1)
+
+    def test_calm_weather_is_silent(self):
+        calm = dataclasses.replace(WEATHER, code=0, minimum=5, maximum=15, wind=2, precipitation=0)
+        h = self.harness(calm)
+        h.time = at(19)
+        h.agent.tick()
+        self.assertEqual(len(h.sent), 1)
+        self.assertEqual(h.agent.state.warning_date, FRIDAY.isoformat())
+
+
+class PhotoTest(unittest.TestCase):
+    @unittest.skipUnless(PIL, "немає Pillow")
+    def test_schedule_is_sent_as_png_with_short_caption(self):
+        h = Harness(config=dataclasses.replace(CONFIG, style="photo"))
+        h.agent.weather = lambda _day: WEATHER
+        h.agent.birthdays = lambda _day: ["Оля"]
+        h.data = snapshot(tomorrow=CHANGED)
+        h.agent.tick()
+        photo = h.sent[0]
+        self.assertIsInstance(photo, telegram.Photo)
+        self.assertTrue(photo.image.startswith(b"\x89PNG"))
+        self.assertIn("06:00–08:00", photo.caption)
+        self.assertIn("Оля", photo.caption)
+        self.assertTrue(telegram.fits_caption(photo.caption))
+
+    def test_falls_back_to_text_when_drawing_fails(self):
+        h = Harness(config=dataclasses.replace(CONFIG, style="photo"))
+        with mock.patch("agent.runner.render_card", side_effect=OSError("немає шрифту")):
+            h.agent.tick()
+        self.assertIsInstance(h.sent[0], telegram.ScheduleText)
+
+    def test_photo_edit_uploads_new_picture_and_keeps_buttons(self):
+        photo = telegram.Photo("підпис", b"png")
+        markup = telegram.keyboard([{"text": "a", "url": "https://example.com"}])
+        with mock.patch.object(telegram, "call") as call:
+            self.assertTrue(telegram.edit_message("t", "1", [5], photo, markup))
+        _, method, payload, image = call.call_args.args
+        self.assertEqual((method, image), ("editMessageMedia", b"png"))
+        self.assertEqual(payload["reply_markup"], markup)
+        body, content_type = telegram.multipart(payload, image)
+        self.assertIn(b'name="photo"; filename=', body)
+        self.assertIn("boundary=", content_type)
+
+    def test_text_message_cannot_become_photo_edit(self):
+        error = telegram.TelegramError("editMessageMedia: there is no media in the message to edit")
+        with mock.patch.object(telegram, "call", side_effect=error):
+            self.assertFalse(telegram.edit_message("t", "1", [5], telegram.Photo("c", b"png")))
 
 
 if __name__ == "__main__":

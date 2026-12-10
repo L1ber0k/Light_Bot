@@ -8,9 +8,11 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 
 from .config import Config
-from .formatter import Schedules, build_message
+from .card import render_card
+from .formatter import Schedules, build_caption, build_message, weather_text
 from .sources import EMPTY_DAY, Snapshot, SourceError, fetch_schedule
 from .state import State
+from .telegram import Photo, ScheduleText, fits_caption
 from .weather import Weather
 
 
@@ -36,6 +38,7 @@ class Agent:
         weather: Callable[[date], Weather | None] = lambda _day: None,
         pin: Callable[[int], None] = lambda _id: None,
         unpin: Callable[[int], None] = lambda _id: None,
+        birthdays: Callable[[date], list[str]] = lambda _day: [],
     ):
         self.config = config
         self.texts = texts
@@ -52,6 +55,7 @@ class Agent:
         self.weather = weather
         self.pin = pin
         self.unpin = unpin
+        self.birthdays = birthdays
         # watch() вичерпав ліміт запуску, а робочий день ще триває.
         self.handoff = False
 
@@ -95,18 +99,50 @@ class Agent:
     # --- дії ---
 
     def message(
-        self, title: str, schedules: Schedules, snapshot: Snapshot, with_weather: bool = True, **extra
-    ) -> str:
+        self,
+        title: str,
+        schedules: Schedules,
+        snapshot: Snapshot,
+        with_weather: bool = True,
+        previous: Schedules | None = None,
+        show_tomorrow_pending: bool = False,
+    ) -> ScheduleText | Photo:
         now = self.local_now()
-        return build_message(
-            title,
-            schedules,
-            snapshot,
-            self.config.place,
-            now,
-            self.texts,
-            weather=self.weather(now.date()) if with_weather else None,
-            **extra,
+        weather = self.weather(now.date()) if with_weather else None
+        birthdays = self.birthdays(now.date())
+        if self.config.style == "photo":
+            try:
+                caption = build_caption(
+                    title, schedules, snapshot, now, self.texts, previous, weather, birthdays
+                )
+                if fits_caption(caption):
+                    image = render_card(
+                        schedules,
+                        now,
+                        self.config.place,
+                        self.texts,
+                        weather=weather,
+                        birthdays=birthdays,
+                        banner=self.texts["card"]["updated"] if previous else "",
+                        show_tomorrow_pending=show_tomorrow_pending,
+                    )
+                    return Photo(caption, image)
+                self.log("Підпис задовгий для фото, надсилаю текстом")
+            except Exception as error:  # графік важливіший за оформлення
+                self.log(f"Не вдалося намалювати картку, надсилаю текстом: {type(error).__name__}: {error}")
+        return ScheduleText(
+            build_message(
+                title,
+                schedules,
+                snapshot,
+                self.config.place,
+                now,
+                self.texts,
+                previous=previous,
+                show_tomorrow_pending=show_tomorrow_pending,
+                weather=weather,
+                birthdays=birthdays,
+            )
         )
 
     def refresh(self) -> bool:
@@ -164,6 +200,30 @@ class Agent:
             except Exception as error:  # старе могли вже видалити чи відкріпити
                 self.log(f"Не вдалося відкріпити попереднє повідомлення: {error}")
 
+    def warn_about_tomorrow(self) -> None:
+        """Увечері раз на день попереджає про негоду на завтра.
+
+        Прогнозу немає — наступна перевірка спробує ще раз.
+        """
+        now = self.local_now()
+        today = now.date()
+        if not self.config.warning_time or now.time() < self.config.warning_time:
+            return
+        if self.state.warning_date == today.isoformat():
+            return
+        try:
+            weather = self.weather(today + timedelta(days=1))
+            if weather is None:
+                return
+            template = self.texts["warning"].get(weather.warning)
+            if template:
+                self.send(weather_text(template, weather))
+        except Exception as error:  # попередження не повинне заважати графіку
+            self.log(f"Не вдалося попередити про погоду: {type(error).__name__}: {error}")
+            return
+        self.state.warning_date = today.isoformat()
+        self.save(self.state)
+
     def send_full(self, snapshot: Snapshot, title_key: str) -> None:
         """Повний графік (ранковий або на вимогу)."""
         today = self.local_now().date()
@@ -179,9 +239,9 @@ class Agent:
         )
         self.remember(schedules, today)
 
-    def post(self, text: str, today: date) -> None:
+    def post(self, content: ScheduleText | Photo, today: date) -> None:
         """Надсилає повний графік і запам'ятовує, що саме редагувати далі."""
-        self.state.message_ids = self.send(text)
+        self.state.message_ids = self.send(content)
         self.state.message_date = today.isoformat()
 
     def update_in_place(
@@ -231,6 +291,7 @@ class Agent:
         start, end = self.window(today)
         if not self.is_work_day(today) or not start <= now < end:
             return "outside"
+        self.warn_about_tomorrow()
 
         try:
             snapshot = self.fetch(self.config, self.now())

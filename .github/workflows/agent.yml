@@ -41,6 +41,11 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Встановити бібліотеки
+        # Без Pillow агент надішле графік текстом, тому збій тут не зупиняє запуск.
+        continue-on-error: true
+        run: pip install -r requirements.txt
+
       - name: Відновити пам'ять агента
         uses: actions/cache/restore@v6
         with:
@@ -55,6 +60,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
           TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          BIRTHDAYS: ${{ secrets.BIRTHDAYS }}
         run: python -m agent "$COMMAND"
 
       - name: Зберегти пам'ять агента

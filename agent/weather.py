@@ -83,6 +83,20 @@ class Weather:
         )
         return next((key for key, applies in rules if applies), "")
 
+    @property
+    def warning(self) -> str:
+        """Ключ із [warning] у messages.toml, якщо погода варта окремого попередження."""
+        rules = (
+            ("storm", self.code in STORM_CODES),
+            ("ice", self.advice == "ice"),
+            ("snow", self.code in {75, 86}),
+            ("frost", self.minimum <= -15),
+            ("heat", self.maximum >= 33),
+            ("rain", self.code in {65, 82}),
+            ("wind", self.wind >= 15),
+        )
+        return next((key for key, applies in rules if applies), "")
+
 
 def parse_weather(payload: dict) -> Weather:
     daily, hourly = payload["daily"], payload["hourly"]["temperature_2m"]

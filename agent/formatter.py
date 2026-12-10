@@ -116,6 +116,61 @@ def diff_block(old: str, new: str, texts: dict) -> list[str]:
     return [changes["header"], *lines] if lines else []
 
 
+def links_line(snapshot: Snapshot, now: datetime, texts: dict, weather: Weather | None) -> str:
+    footer = texts["footer"]
+    source = f'<a href="{escape(snapshot.credit_url)}">{escape(snapshot.credit_name)}</a>'
+    links = [source, footer["official"]]
+    if weather is not None:
+        links.append(texts["weather"]["credit"])
+    return footer["text"].format(time=f"{now:%H:%M}", links=" · ".join(links))
+
+
+def birthday_line(birthdays: list[str], texts: dict) -> str:
+    return texts["birthday"]["text"].format(names=escape(", ".join(birthdays)))
+
+
+def build_caption(
+    title: str,
+    schedules: Schedules,
+    snapshot: Snapshot,
+    now: datetime,
+    texts: dict,
+    previous: Schedules | None = None,
+    weather: Weather | None = None,
+    birthdays: list[str] | tuple = (),
+) -> str:
+    """Короткий підпис під картинкою: його видно у сповіщенні та можна скопіювати."""
+    caption = texts["caption"]
+    today = now.date()
+    sections = [title] if title else []
+    lines = []
+    for day in sorted(schedules):
+        if day < today:
+            continue
+        for queue, code in schedules[day].items():
+            intervals = ", ".join(
+                f"{clock(start)}–{clock(end)}" + ("?" if mark == MAYBE else "")
+                for start, end, mark in runs(list(code))
+                if mark != ON
+            )
+            label = caption["today"] if day == today else caption["tomorrow"]
+            if len(schedules[day]) > 1:
+                label = f"{label}, {escape(queue)}"
+            lines.append(
+                caption["outages"].format(day=label, intervals=intervals)
+                if intervals
+                else caption["no_outages"].format(day=label)
+            )
+            old = (previous or {}).get(day, {}).get(queue)
+            if old is not None:
+                lines += diff_block(old, code, texts)
+    sections.append("\n".join(lines))
+    if birthdays:
+        sections.append(birthday_line(list(birthdays), texts))
+    sections.append(links_line(snapshot, now, texts, weather))
+    return "\n\n".join(sections)
+
+
 def build_message(
     title: str,
     schedules: Schedules,
@@ -126,6 +181,7 @@ def build_message(
     previous: Schedules | None = None,
     show_tomorrow_pending: bool = False,
     weather: Weather | None = None,
+    birthdays: list[str] | tuple = (),
 ) -> str:
     """`now` — локальний час; `previous` — що було надіслано раніше (для переліку змін)."""
     blocks = texts["blocks"]
@@ -162,14 +218,12 @@ def build_message(
     if show_tomorrow_pending and all(day <= today for day in schedules):
         sections.append(blocks["tomorrow_pending"])
 
+    if birthdays:
+        sections.append(birthday_line(list(birthdays), texts))
+
     details = [weather_text(texts["weather"]["details"], weather)] if weather is not None else []
     details.append(blocks["place"].format(place=escape(place), queues=escape(", ".join(queues))))
     sections.append("\n".join(details))
 
-    footer = texts["footer"]
-    source = f'<a href="{escape(snapshot.credit_url)}">{escape(snapshot.credit_name)}</a>'
-    links = [source, footer["official"]]
-    if weather is not None:
-        links.append(texts["weather"]["credit"])
-    sections.append(footer["text"].format(time=f"{now:%H:%M}", links=" · ".join(links)))
+    sections.append(links_line(snapshot, now, texts, weather))
     return "\n\n".join(sections)
