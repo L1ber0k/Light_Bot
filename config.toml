@@ -43,7 +43,7 @@ notify_after_minutes = 30
 
 [runner]
 # Режим watch: за скільки хвилин до ранку можна запуститися й чекати.
-early_start_minutes = 150
+early_start_minutes = 240
 # Режим watch: максимальна тривалість одного запуску (ліміт GitHub — 360 хв).
 max_runtime_minutes = 330
 

@@ -45,6 +45,8 @@ class Agent:
         self.now = now
         self.sleep = sleep
         self.log = log
+        # watch() вичерпав ліміт запуску, а робочий день ще триває.
+        self.handoff = False
 
     # --- час ---
 
@@ -240,6 +242,8 @@ class Agent:
         deadline = started + timedelta(minutes=self.config.max_runtime_minutes)
         interval = self.config.check_interval_minutes * 60
         attempts = successes = 0
+        next_check = end = None
+        self.handoff = False
 
         while self.now() < deadline:
             now = self.local_now()
@@ -270,5 +274,6 @@ class Agent:
                 break
             self.sleep(max((next_check - self.local_now()).total_seconds(), 0))
 
+        self.handoff = next_check is not None and next_check < end
         self.log(f"Завершено: перевірок {attempts}, успішних {successes}")
         return successes > 0 or attempts == 0

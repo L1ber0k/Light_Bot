@@ -51,6 +51,16 @@ class Snapshot:
         return any(code != EMPTY_DAY for code in self.days.get(day, {}).values())
 
 
+def parse_time(value: object) -> datetime:
+    """Unix-секунди або ISO-рядок із часовим поясом (джерело вживало обидва формати)."""
+    if isinstance(value, str):
+        moment = datetime.fromisoformat(value)
+        if moment.tzinfo is None:
+            raise SourceError("час без часового поясу")
+        return moment
+    return datetime.fromtimestamp(value, timezone.utc)
+
+
 def parse_gpv_voe(payload: dict) -> Snapshot:
     status = payload.get("lastUpdateStatus") or {}
     if status.get("ok") is False:
@@ -69,7 +79,7 @@ def parse_gpv_voe(payload: dict) -> Snapshot:
         days[day] = parsed
     return Snapshot(
         days=days,
-        data_time=datetime.fromtimestamp(payload["lastUpdated"], timezone.utc),
+        data_time=parse_time(payload["lastUpdated"]),
         credit_name="gpv-voe-vinnytsia",
         credit_url="https://github.com/vn-progr/gpv-voe-vinnytsia",
     )

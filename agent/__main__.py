@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from . import telegram
@@ -88,7 +89,18 @@ def run(command: str, dry_run: bool) -> int:
         result = agent.tick()
         print(f"Результат: {result}")
         return 1 if result == "no_data" else 0
-    return 0 if agent.watch() else 1
+    succeeded = agent.watch()
+    if agent.handoff:
+        request_handoff()
+    return 0 if succeeded else 1
+
+
+def request_handoff() -> None:
+    """Просить GitHub Actions запустити наступного агента (крок у agent.yml)."""
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as file:
+            file.write("handoff=true\n")
 
 
 def main() -> int:

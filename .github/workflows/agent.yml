@@ -1,13 +1,15 @@
 name: Графік відключень
 
 # Час у cron — UTC. Київ: UTC+2 взимку, UTC+3 влітку.
-# GitHub запускає cron із запізненням, тому перші запуски — завчасно:
-# агент сам чекає 08:00, а далі перевіряє графік кожні кілька хвилин.
+# GitHub запускає cron із запізненням і більшість запусків пропускає, тому спроб
+# багато й вони починаються завчасно. Досить одного вдалого: агент сам чекає 08:00,
+# перевіряє графік кожні кілька хвилин і наприкінці запускає собі наступника.
+# Для точного старту о 08:00 див. «Зовнішній таймер» у README.
 # Якщо змінюєте weekdays чи години в config.toml — змініть і cron.
 on:
   schedule:
-    - cron: "17,47 4 * * 1-5"
-    - cron: "17 5-17 * * 1-5"
+    - cron: "7,22,37,52 2-5 * * 1-5"
+    - cron: "7,37 6-17 * * 1-5"
   workflow_dispatch:
     inputs:
       command:
@@ -18,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  actions: write # щоб агент міг запустити наступника
 
 # Одночасно працює лише один агент; наступний запуск чекає й підхоплює естафету.
 # Скасовані «зайві» запуски в історії — це нормально.
@@ -46,6 +49,7 @@ jobs:
           restore-keys: agent-state-
 
       - name: Запустити агента
+        id: agent
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -59,3 +63,11 @@ jobs:
         with:
           path: state
           key: agent-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Запуск вичерпав свій час, а день ще не закінчився. Наступник стартує
+      # одразу після цього запуску й не залежить від розкладу GitHub.
+      - name: Передати естафету
+        if: ${{ !cancelled() && steps.agent.outputs.handoff == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run agent.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f command=watch

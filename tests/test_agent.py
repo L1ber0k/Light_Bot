@@ -314,6 +314,29 @@ class WatchTests(unittest.TestCase):
         h.data = SourceError("down")
         self.assertFalse(h.agent.watch())
 
+    def test_hands_off_when_runtime_ends_before_the_day(self):
+        h = Harness(at(8))
+        h.agent.watch()
+        self.assertTrue(h.agent.handoff)
+
+    def test_no_handoff_at_end_of_day_or_when_idle(self):
+        for moment in (at(19, 48), at(21), at(4), at(9, day=SATURDAY)):
+            h = Harness(moment)
+            h.agent.watch()
+            self.assertFalse(h.agent.handoff, moment)
+
+    def test_whole_day_is_covered_by_chained_runs(self):
+        h = Harness(at(7, 55))
+        runs = 0
+        while True:
+            h.agent.watch()
+            runs += 1
+            if not h.agent.handoff:
+                break
+        self.assertEqual(runs, 3)
+        self.assertEqual(h.time, at(19, 55))
+        self.assertEqual(len(h.sent), 1)
+
 
 def gpv_payload(hours):
     base = {str(n): "yes" for n in range(1, 25)}
@@ -335,6 +358,15 @@ class SourceTests(unittest.TestCase):
     def test_gpv_half_hours_and_date(self):
         parsed = parse_gpv_voe(gpv_payload({"1": "no", "2": "first", "3": "second", "4": "msecond"}))
         self.assertEqual(parsed.days[FRIDAY]["5.2"][:8], "11100112")
+
+    def test_gpv_accepts_iso_and_unix_time(self):
+        for value in ("2026-11-27T06:00:00.262Z", at(8).timestamp()):
+            parsed = parse_gpv_voe(gpv_payload({}) | {"lastUpdated": value})
+            self.assertLess(abs(parsed.data_time - at(8)), timedelta(seconds=1))
+
+    def test_gpv_time_without_zone_is_error(self):
+        with self.assertRaises(SourceError):
+            parse_gpv_voe(gpv_payload({}) | {"lastUpdated": "2026-11-27T06:00:00"})
 
     def test_gpv_unknown_value_is_error(self):
         with self.assertRaises(SourceError):
