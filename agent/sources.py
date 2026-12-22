@@ -103,7 +103,30 @@ def parse_wattlo(payload: dict) -> Snapshot:
     )
 
 
-PARSERS = {"gpv_voe": parse_gpv_voe, "wattlo": parse_wattlo}
+# Година у форматі Світлобота (0 є, 1 немає, 2 немає перші 30 хв, 3 немає другі 30 хв).
+SVITLOBOT_HOURS = {0: ON + ON, 1: OFF + OFF, 2: OFF + ON, 3: ON + OFF}
+
+
+def parse_svitlobot(payload: dict) -> Snapshot:
+    """Файл однієї черги. День із `null` — графік ще не опубліковано, його пропускаємо."""
+    queue = payload["group"]
+    days: Days = {}
+    for entry in payload["days"]:
+        slots = entry["slots"]
+        if slots is None:
+            continue
+        if len(slots) != 24 or any(slot not in SVITLOBOT_HOURS for slot in slots):
+            raise SourceError("неправильний формат дня")
+        days[date.fromisoformat(entry["date"])] = {queue: "".join(SVITLOBOT_HOURS[s] for s in slots)}
+    return Snapshot(
+        days=days,
+        data_time=parse_time(payload["source_updated_at"]),
+        credit_name="Світлобот",
+        credit_url="https://svitlobot.in.ua",
+    )
+
+
+PARSERS = {"svitlobot": parse_svitlobot, "gpv_voe": parse_gpv_voe, "wattlo": parse_wattlo}
 
 
 def http_get_json(url: str) -> dict:
@@ -120,9 +143,22 @@ def http_get_json(url: str) -> dict:
     return json.loads(body)
 
 
+def load_source(source: SourceConfig, config: Config, fetch=http_get_json) -> Snapshot:
+    parse = PARSERS[source.type]
+    if source.type != "svitlobot":
+        return parse(fetch(source.url))
+    # Світлобот віддає окремий файл для кожної черги.
+    parts = [parse(fetch(source.url.format(queue=queue))) for queue in config.queues]
+    days: Days = {}
+    for part in parts:
+        for day, queues in part.days.items():
+            days.setdefault(day, {}).update(queues)
+    return Snapshot(days, min(p.data_time for p in parts), parts[0].credit_name, parts[0].credit_url)
+
+
 def read_source(source: SourceConfig, config: Config, now: datetime, fetch=http_get_json) -> Snapshot:
     try:
-        snapshot = PARSERS[source.type](fetch(source.url))
+        snapshot = load_source(source, config, fetch)
         age = now - snapshot.data_time
         if age > timedelta(minutes=source.max_age_minutes):
             raise SourceError(f"дані застаріли ({int(age.total_seconds() // 60)} хв)")
@@ -137,6 +173,10 @@ def read_source(source: SourceConfig, config: Config, now: datetime, fetch=http_
     missing = [q for q in config.queues if q not in snapshot.days.get(today, {})]
     if missing:
         raise SourceError(f"немає графіка на {today} для черг: {', '.join(missing)}")
+    # Дзеркала сайту обленерго без відключень у жодній черзі області зазвичай значить, що
+    # сайт не віддав графік (так було 22.12.2026), а не що світло буде весь день.
+    if source.type != "svitlobot" and not snapshot.published(today):
+        raise SourceError(f"у джерелі немає жодного відключення на {today}, графік схоже не опубліковано")
     return snapshot
 
 

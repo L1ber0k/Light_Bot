@@ -12,6 +12,7 @@ from agent.formatter import build_message, diff_block, hours_words
 from agent.weather import fetch_weather, parse_weather
 from agent.runner import Agent
 from agent.sources import (
+    parse_svitlobot,
     EMPTY_DAY,
     Snapshot,
     SourceError,
@@ -359,7 +360,64 @@ def wattlo_payload():
     }
 
 
+def svitlobot_payload(queue="5.2", today=(8, 10), tomorrow=None):
+    def slots(*hours):
+        return None if hours == (None,) else [1 if h in hours else 0 for h in range(24)]
+
+    return {
+        "group": queue,
+        "source_updated_at": "2026-11-26T22:00:00+02:00",
+        "days": [
+            {"date": "2026-11-27", "slots": slots(*today)},
+            {"date": "2026-11-28", "slots": None if tomorrow is None else slots(*tomorrow)},
+        ],
+    }
+
+
 class SourceTests(unittest.TestCase):
+    def test_svitlobot_hours_and_unpublished_day(self):
+        payload = svitlobot_payload(today=(8, 9))
+        payload["days"][0]["slots"][12] = 2
+        payload["days"][0]["slots"][13] = 3
+        parsed = parse_svitlobot(payload)
+        self.assertEqual(parsed.days[FRIDAY]["5.2"][16:20], "1111")
+        self.assertEqual(parsed.days[FRIDAY]["5.2"][24:28], "1001")
+        self.assertNotIn(SATURDAY, parsed.days)
+
+    def test_svitlobot_bad_slot_is_error(self):
+        payload = svitlobot_payload()
+        payload["days"][0]["slots"][0] = 7
+        with self.assertRaises(SourceError):
+            parse_svitlobot(payload)
+
+    def test_svitlobot_is_primary_and_not_a_fallback(self):
+        config = dataclasses.replace(
+            CONFIG,
+            sources=(
+                dataclasses.replace(CONFIG.sources[0], type="svitlobot", url="https://s/{queue}.json", max_age_minutes=4320),
+                CONFIG.sources[0],
+            ),
+        )
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            return svitlobot_payload()
+
+        result = fetch_schedule(config, at(8), fetch, lambda _m: None)
+        self.assertEqual(seen, ["https://s/5.2.json"])
+        self.assertFalse(result.is_fallback)
+        self.assertEqual(result.credit_name, "Світлобот")
+
+    def test_mirror_without_any_outage_is_not_trusted(self):
+        # Так виглядає дзеркало, коли сайт обленерго не віддав графік.
+        empty = gpv_payload({})
+        responses = {CONFIG.sources[0].url: empty, CONFIG.sources[1].url: empty}
+        messages = []
+        with self.assertRaises(SourceError):
+            fetch_schedule(CONFIG, at(8), responses.__getitem__, messages.append)
+        self.assertEqual(len(messages), 2)
+
     def test_gpv_half_hours_and_date(self):
         parsed = parse_gpv_voe(gpv_payload({"1": "no", "2": "first", "3": "second", "4": "msecond"}))
         self.assertEqual(parsed.days[FRIDAY]["5.2"][:8], "11100112")

@@ -64,8 +64,16 @@ early_start_minutes = 240
 max_runtime_minutes = 330
 
 # Джерела даних. Перше — основне, решта — резервні (за порядком).
-# type: "gpv_voe" або "wattlo".
+# type: "svitlobot", "gpv_voe" або "wattlo".
 # max_age_minutes: старіші дані вважаються неактуальними.
+[[sources]]
+# Світлобот (CC BY 4.0): окремий файл на чергу, {queue} підставляється з [location].
+# Файл змінюється лише коли змінюється графік, тому ліміт віку великий; дані на сьогодні
+# мають бути в самому файлі, інакше джерело пропускається.
+type = "svitlobot"
+url = "https://raw.githubusercontent.com/Svitlobot-official/timetables/main/vinnytsia/{queue}.json"
+max_age_minutes = 4320
+
 [[sources]]
 type = "gpv_voe"
 url = "https://raw.githubusercontent.com/vn-progr/gpv-voe-vinnytsia/main/data/Vinnytsiaoblenerho.json"

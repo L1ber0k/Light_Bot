@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 QUEUE_RE = re.compile(r"[1-6]\.[12]")
-SOURCE_TYPES = ("gpv_voe", "wattlo")
+SOURCE_TYPES = ("svitlobot", "gpv_voe", "wattlo")
 UPDATE_MODES = ("edit", "new")
 STYLES = ("photo", "text")
 
@@ -124,6 +124,8 @@ def load_config(path: Path = ROOT / "config.toml") -> Config:
                 raise ConfigError(f"Невідомий тип джерела: {source.type}")
             if not source.url.startswith("https://"):
                 raise ConfigError("Адреса джерела має починатися з https://")
+            if source.type == "svitlobot" and "{queue}" not in source.url:
+                raise ConfigError("Адреса svitlobot має містити {queue}")
 
         return Config(
             place=location["place"],
